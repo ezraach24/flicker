@@ -289,6 +289,17 @@ function EmbedPage({ route }) {
       parentOrigin = null
     }
 
+    const requestAutoplay = () => {
+      if (!autoplayEnabled.current || playRequested.current || providerIsPlaying.current) return
+      playRequested.current = true
+      try {
+        command('play')
+      } catch (error) {
+        playRequested.current = false
+        setPlaybackError(error.message)
+      }
+    }
+
     const handler = (event) => {
       if (event.source === window.parent && event.origin === parentOrigin) {
         if (event.data?.type !== 'cinesrc:command' || typeof event.data.command !== 'string') return
@@ -309,10 +320,6 @@ function EmbedPage({ route }) {
       ) return
       if (event.data.type === 'cinesrc:ready') {
         awaitingProviderReload.current = false
-        if (autoplayEnabled.current && !playRequested.current) {
-          playRequested.current = true
-          try { command('play') } catch (error) { setPlaybackError(error.message) }
-        }
         command('getCurrentTime')
         command('getDuration')
         command('getVolume')
@@ -321,6 +328,7 @@ function EmbedPage({ route }) {
       }
       if (event.data.type === 'cinesrc:play') {
         providerIsPlaying.current = true
+        playRequested.current = true
         setPlaying(true)
         setHasStartedPlayback(true)
       }
@@ -400,6 +408,7 @@ function EmbedPage({ route }) {
             mediaAvailable.current = true
             setProviderUnavailable(false)
             setPlaybackError('')
+            requestAutoplay()
           }
         }
       }
@@ -409,6 +418,7 @@ function EmbedPage({ route }) {
           mediaAvailable.current = true
           setProviderUnavailable(false)
           setPlaybackError('')
+          requestAutoplay()
         }
       }
       if (event.data.type === 'cinesrc:volumechange') {
@@ -423,6 +433,7 @@ function EmbedPage({ route }) {
             mediaAvailable.current = true
             setProviderUnavailable(false)
             setPlaybackError('')
+            requestAutoplay()
           }
         }
         if (event.data.command === 'getVolume' && Number.isFinite(event.data.result)) setVolume(event.data.result)
