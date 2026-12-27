@@ -43,13 +43,17 @@ const formatTime = (seconds) => {
 }
 
 const demoMetadata = {
-  '1084242': { title: 'Zootopia 2', year: '2025' },
-  '550': { title: 'Fight Club', year: '1999' },
+  '1084242': { title: 'Zootopia 2' },
+  '550': { title: 'Fight Club' },
 }
 
 function buildProviderUrl(kind, id, query = '') {
   const search = query.startsWith('?') ? query.slice(1) : query
   const providerParams = new URLSearchParams(search)
+  for (const parameter of ['autoskip', 'introStart', 'introEnd', 'recapStart', 'recapEnd']) {
+    providerParams.delete(parameter)
+  }
+  if (!providerParams.has('quality')) providerParams.set('quality', '1080')
   providerParams.set('controls', 'false')
   providerParams.set('continueprompt', 'false')
   return buildCinesrcEmbedUrl(kind, id, `?${providerParams}`)
@@ -89,21 +93,6 @@ function EmbedPage({ route }) {
   const controlsEnabled = params.get('controls') !== 'false'
   const metadata = demoMetadata[route.id]
   const videoTitle = params.get('title') || metadata?.title || (route.kind === 'tv' ? `Series · ${route.id}` : `Movie · ${route.id}`)
-  const releaseYear = params.get('year') || metadata?.year || ''
-  const skipMarker = (() => {
-    for (const kind of ['intro', 'recap']) {
-      const startValue = params.get(`${kind}Start`)
-      const endValue = params.get(`${kind}End`)
-      if (startValue === null || endValue === null) continue
-      const start = Number(startValue)
-      const end = Number(endValue)
-      if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start && duration > 0 && end <= duration) {
-        return { kind, start, end }
-      }
-    }
-    return null
-  })()
-  const skipVisible = Boolean(skipMarker && currentTime >= skipMarker.start && currentTime < skipMarker.end)
 
   const command = useCallback((name, args = []) => {
     createCinesrcBridge(iframeRef.current, CINESRC_ORIGIN).send(name, args)
@@ -269,25 +258,6 @@ function EmbedPage({ route }) {
   }, [])
 
   useEffect(() => {
-    // The cross-origin provider hides media dimensions, so cover-crop its iframe using a cinematic aspect estimate.
-    const updateCoverScale = () => {
-      const layout = layoutRef.current
-      if (!layout || !layout.clientWidth || !layout.clientHeight) return
-      const pan = Math.min(340, Math.max(180, layout.clientWidth * 0.25))
-      const scale = Math.max(1, 2.35 * layout.clientHeight / layout.clientWidth, (layout.clientWidth + pan * 2) / layout.clientWidth)
-      layout.style.setProperty('--provider-cover-pan', `${pan}px`)
-      layout.style.setProperty('--provider-cover-scale', String(scale))
-    }
-    updateCoverScale()
-    window.addEventListener('resize', updateCoverScale)
-    document.addEventListener('fullscreenchange', updateCoverScale)
-    return () => {
-      window.removeEventListener('resize', updateCoverScale)
-      document.removeEventListener('fullscreenchange', updateCoverScale)
-    }
-  }, [])
-
-  useEffect(() => {
     const handleEscape = (event) => {
       if (event.key === 'Escape' && isFullscreen && document.fullscreenElement !== layoutRef.current) {
         setIsFullscreen(false)
@@ -335,16 +305,6 @@ function EmbedPage({ route }) {
     window.history.replaceState({}, '', `/embed/tv/${route.id}?${nextParams}`)
   }
 
-  const restartPlayback = () => {
-    try {
-      command('seek', [0])
-      setCurrentTime(0)
-      localStorage.setItem(progressKey, '0')
-    } catch (error) {
-      setPlaybackError(error.message)
-    }
-  }
-
   return (
     <main className="embed-page">
       <div
@@ -364,12 +324,8 @@ function EmbedPage({ route }) {
           }}
         >
           <div className="video-title-overlay">
-            <strong>{videoTitle}</strong>{releaseYear && <span>{releaseYear}</span>}
+            <strong>{videoTitle}</strong>
           </div>
-          <div className="provider-skip-mask" aria-hidden="true" />
-          {skipVisible && <button className="custom-skip-button" type="button" onClick={() => command('seek', [skipMarker.end])}>
-            Skip {skipMarker.kind}
-          </button>}
           {providerUnavailable && <div className="provider-unavailable" role="alert">
             <strong>Video unavailable</strong>
             <span>{playbackError}</span>
@@ -411,7 +367,7 @@ function EmbedPage({ route }) {
             className="embed-frame"
             src={upstream}
             title={route.kind === 'tv' ? `TV show ${route.id}` : `Movie ${route.id}`}
-            allow="autoplay; fullscreen; picture-in-picture"
+            allow="autoplay; fullscreen; picture-in-picture; remote-playback"
             loading="eager"
             referrerPolicy="strict-origin-when-cross-origin"
             allowFullScreen
@@ -427,7 +383,6 @@ function EmbedPage({ route }) {
           fullscreen={isFullscreen}
           onPlayPause={() => command(playing ? 'pause' : 'play')}
           onSeek={(time) => command('seek', [time])}
-          onRestart={restartPlayback}
           onVolume={(value) => { setVolume(value); command('setVolume', [value]); command('setMuted', [false]) }}
           onToggleMute={() => command('setMuted', [!muted])}
           onFullscreen={toggleFullscreen}
@@ -435,7 +390,6 @@ function EmbedPage({ route }) {
           pipSupported={false}
           onCast={() => {}}
           castSupported={false}
-          onSubtitles={() => {}}
         />}
         <div className="embed-status" data-status={originStatus} aria-live="polite">
           <span className="status-dot" />
@@ -466,7 +420,7 @@ function Home() {
   }, [kind, tmdbId, season, episode])
 
   const copyEmbed = async () => {
-    await navigator.clipboard?.writeText(`<iframe src="${embedUrl}" width="100%" height="100%" frameborder="0" allowfullscreen allow="autoplay; fullscreen; picture-in-picture"></iframe>`)
+    await navigator.clipboard?.writeText(`<iframe src="${embedUrl}" width="100%" height="100%" frameborder="0" allowfullscreen allow="autoplay; fullscreen; picture-in-picture; remote-playback"></iframe>`)
     setCopied(true)
     window.setTimeout(() => setCopied(false), 1600)
   }
@@ -545,7 +499,7 @@ function Home() {
             </>}
           </div>
           <div className="code-output">
-            <code>{`<iframe src="${embedUrl}"`}<br />{`  width="100%" height="100%"`}<br />{`  allowfullscreen allow="autoplay; fullscreen; picture-in-picture">`}</code>
+            <code>{`<iframe src="${embedUrl}"`}<br />{`  width="100%" height="100%"`}<br />{`  allowfullscreen allow="autoplay; fullscreen; picture-in-picture; remote-playback">`}</code>
             <button onClick={copyEmbed} aria-label="Copy embed code"><Icon name={copied ? 'play' : 'copy'} size={17} />{copied ? 'Copied' : 'Copy'}</button>
           </div>
           <a className="open-preview" href={embedUrl} target="_blank" rel="noreferrer">Open player <Icon name="external" size={15} /></a>
@@ -568,11 +522,11 @@ function Docs() {
         <h1>Integration documentation</h1>
         <p className="docs-intro">Use TMDB IDs to embed authorized CineSrc streams in a responsive iframe.</p>
         <section id="quickstart"><h2>Quickstart</h2>
-          <h3>Movie</h3><pre>{`<iframe src="https://cinesrc.st/embed/movie/1084242" width="100%" height="100%" frameborder="0" allowfullscreen allow="autoplay; fullscreen; picture-in-picture"></iframe>`}</pre>
-          <h3>TV show</h3><pre>{`<iframe src="https://cinesrc.st/embed/tv/1396?s=1&e=1" width="100%" height="100%" frameborder="0" allowfullscreen allow="autoplay; fullscreen; picture-in-picture"></iframe>`}</pre>
+          <h3>Movie</h3><pre>{`<iframe src="https://cinesrc.st/embed/movie/1084242" width="100%" height="100%" frameborder="0" allowfullscreen allow="autoplay; fullscreen; picture-in-picture; remote-playback"></iframe>`}</pre>
+          <h3>TV show</h3><pre>{`<iframe src="https://cinesrc.st/embed/tv/1396?s=1&e=1" width="100%" height="100%" frameborder="0" allowfullscreen allow="autoplay; fullscreen; picture-in-picture; remote-playback"></iframe>`}</pre>
         </section>
         <section id="parameters"><h2>Parameters</h2>
-          <div className="params-table"><div><code>seek</code><span>Seek button duration, 1–99 seconds</span></div><div><code>autoplay</code><span>Auto-start playback</span></div><div><code>muted</code><span>Start muted</span></div><div><code>color</code><span>Accent hex without or with #</span></div><div><code>controls</code><span>Show player controls</span></div><div><code>back</code><span>Redirect URL or close</span></div><div><code>autonext</code><span>Advance to the next episode</span></div><div><code>autoskip</code><span>Automatically skip intro/recap</span></div><div><code>prioritize</code><span>Prefer the last-used server</span></div><div><code>lastserver</code><span>Preferred server ID</span></div><div><code>quality</code><span>Preferred quality: 1080, 720, 480</span></div><div><code>t</code></div></div>
+          <div className="params-table"><div><code>seek</code><span>Seek button duration, 1–99 seconds</span></div><div><code>autoplay</code><span>Auto-start playback</span></div><div><code>muted</code><span>Start muted</span></div><div><code>color</code><span>Accent hex without or with #</span></div><div><code>controls</code><span>Show player controls</span></div><div><code>back</code><span>Redirect URL or close</span></div><div><code>autonext</code><span>Advance to the next episode</span></div><div><code>prioritize</code><span>Prefer the last-used server</span></div><div><code>lastserver</code><span>Preferred server ID</span></div><div><code>quality</code><span>Preferred quality: 1080, 720, 480 (defaults to 1080)</span></div><div><code>t</code></div></div>
         </section>
         <section id="events"><h2>PostMessage events</h2>
           <pre>{`window.addEventListener('message', (event) => {
@@ -601,8 +555,7 @@ function ConfigPage() {
   const [seek, setSeek] = useState('10')
   const [ratio, setRatio] = useState('16:9')
   const [autonext, setAutonext] = useState(true)
-  const [autoskip, setAutoskip] = useState(false)
-  const [quality, setQuality] = useState('')
+  const [quality, setQuality] = useState('1080')
   const [lastserver, setLastserver] = useState('')
   const [startTime, setStartTime] = useState('')
 
@@ -614,14 +567,13 @@ function ConfigPage() {
       controls: String(controls),
       color: accent,
       autonext: String(autonext),
-      autoskip: String(autoskip),
       continueprompt: 'false',
     })
     if (quality) params.set('quality', quality)
     if (lastserver) params.set('lastserver', lastserver)
     if (startTime) params.set('t', startTime)
     return `${window.location.origin}/embed/movie/1084242?${params}`
-  }, [accent, controls, autoplay, muted, seek, autonext, autoskip, quality, lastserver, startTime])
+  }, [accent, controls, autoplay, muted, seek, autonext, quality, lastserver, startTime])
 
   return (
     <main className="config-page">
@@ -637,15 +589,14 @@ function ConfigPage() {
           <label className="toggle-row"><span>Autoplay</span><input type="checkbox" checked={autoplay} onChange={(e) => setAutoplay(e.target.checked)} /></label>
           <label className="toggle-row"><span>Muted</span><input type="checkbox" checked={muted} onChange={(e) => setMuted(e.target.checked)} /></label>
           <label className="toggle-row"><span>Auto-next episode</span><input type="checkbox" checked={autonext} onChange={(e) => setAutonext(e.target.checked)} /></label>
-          <label className="toggle-row"><span>Auto-skip intro</span><input type="checkbox" checked={autoskip} onChange={(e) => setAutoskip(e.target.checked)} /></label>
-          <label>Preferred quality<select value={quality} onChange={(e) => setQuality(e.target.value)}><option value="">Provider default</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option></select></label>
+          <label>Preferred quality<select value={quality} onChange={(e) => setQuality(e.target.value)}><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="">Provider default</option></select></label>
           <label>Preferred server ID<input value={lastserver} onChange={(e) => setLastserver(e.target.value)} placeholder="Provider server ID" /></label>
           <label>Start time (seconds)<input value={startTime} onChange={(e) => setStartTime(e.target.value.replace(/\D/g, ''))} inputMode="numeric" placeholder="0" /></label>
         </div>
         <div className="config-preview">
           <div className="preview-label"><span>Live embed preview</span><span>{ratio}</span></div>
           <div className={`config-frame ratio-${ratio.replace(':', '-')}`} style={{ '--accent': accent }}>
-            <iframe src={url} title="Configured CineSrc player" allow="autoplay; fullscreen; picture-in-picture" allowFullScreen />
+            <iframe src={url} title="Configured CineSrc player" allow="autoplay; fullscreen; picture-in-picture; remote-playback" allowFullScreen />
           </div>
           <div className="config-url"><code>{url}</code><a href={url} target="_blank" rel="noreferrer">Open</a></div>
         </div>
