@@ -87,8 +87,9 @@ const server = http.createServer(async (req, res) => {
       return
     }
     try {
-      const segments = await fetchEpisodeSegments({ id: match[1], season, episode })
-      sendJson(res, 200, { segments })
+      const result = await fetchEpisodeSegments({ id: match[1], season, episode })
+      const { hasNextEpisode, ...segments } = result
+      sendJson(res, 200, { segments, hasNextEpisode })
     } catch (error) {
       console.error(`Segment lookup failed for TMDB TV ${match[1]}:`, error)
       sendJson(res, 502, { error: 'Could not load episode segments' })

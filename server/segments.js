@@ -10,6 +10,15 @@ export function normalizeSegment(segment) {
   return { start, end: Number.isFinite(end) && end > start ? end : null }
 }
 
+export function hasNextEpisode(seasons, seasonNumber, episodeNumber) {
+  const seasonList = Array.isArray(seasons) ? seasons : []
+  const currentSeason = seasonList.find((season) => season.season_number === seasonNumber)
+  return Boolean(currentSeason && (
+    episodeNumber < currentSeason.episode_count
+    || seasonList.some((season) => season.season_number > seasonNumber && season.episode_count > 0)
+  ))
+}
+
 async function fetchJson(url) {
   const response = await fetch(url, { signal: AbortSignal.timeout(10000) })
   if (!response.ok) throw new Error(`Segment lookup returned HTTP ${response.status}`)
@@ -37,5 +46,6 @@ export async function fetchEpisodeSegments({ id, season, episode }) {
     recap: normalizeSegment(result.recap),
     preview: normalizeSegment(result.preview),
     credits: normalizeSegment(result.outro),
+    hasNextEpisode: hasNextEpisode(metadata.seasons || [], Number(season), Number(episode)),
   }
 }

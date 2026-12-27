@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { themeToCssVariables } from './player/theme.js'
-import { buildCinesrcEmbedUrl, CINESRC_ORIGIN } from './player/adapters/cinesrc.js'
+import { buildCinesrcEmbedUrl, buildCinesrcEpisodeUrl, CINESRC_ORIGIN } from './player/adapters/cinesrc.js'
 import { createCinesrcBridge, isCinesrcMessage } from './player/postMessageBridge.js'
-import { CINESRC_EVENTS } from './player/events.js'
+import { CINESRC_EVENTS, isPlaybackProgressEvent } from './player/events.js'
 import { findSubtitleCue, parseSubtitleCues } from './player/subtitles.js'
 import PlayerControls from './player/PlayerControls.jsx'
 import './App.css'
@@ -115,17 +115,20 @@ function EmbedPage({ route }) {
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [controlsVisible, setControlsVisible] = useState(true)
   const [episodeSegments, setEpisodeSegments] = useState([])
-  const [providerOverlayVisible, setProviderOverlayVisible] = useState(false)
+  const [hasNextEpisode, setHasNextEpisode] = useState(false)
+  const [upNextMaskVisible, setUpNextMaskVisible] = useState(false)
   const [playbackIndicator, setPlaybackIndicator] = useState(null)
   const [titleLookup, setTitleLookup] = useState({ key: '', title: '' })
   const iframeRef = useRef(null)
   const layoutRef = useRef(null)
   const controlsHideTimer = useRef(null)
-  const providerOverlayHideTimer = useRef(null)
   const playbackIndicatorTimer = useRef(null)
   const playRequested = useRef(false)
   const mediaAvailable = useRef(false)
+  const awaitingProviderReload = useRef(false)
+  const providerIsPlaying = useRef(false)
   const params = useMemo(() => new URLSearchParams(window.location.search), [])
+  const autoplayEnabled = useRef(params.get('autoplay') !== 'false')
   const [episode, setEpisode] = useState(Number(params.get('e') || params.get('episode') || 1))
   const [season, setSeason] = useState(Number(params.get('s') || params.get('season') || 1))
   const progressKey = `cinesrc:progress:${route.kind}:${route.id}:${route.kind === 'tv' ? `${season}:${episode}` : 'main'}`
@@ -140,6 +143,7 @@ function EmbedPage({ route }) {
   })
   const upstream = embedUrl
   const controlsEnabled = params.get('controls') !== 'false'
+  const autoNextEnabled = params.get('autonext') !== 'false'
   const metadata = demoMetadata[route.id]
   const explicitTitle = params.get('title')
   const titleKey = `${route.kind}:${route.id}`
@@ -194,6 +198,8 @@ function EmbedPage({ route }) {
   useEffect(() => {
     if (route.kind !== 'tv') {
       setEpisodeSegments([])
+      setHasNextEpisode(false)
+      setUpNextMaskVisible(false)
       return undefined
     }
     const controller = new AbortController()
@@ -202,10 +208,11 @@ function EmbedPage({ route }) {
         if (!response.ok) throw new Error(`Segment lookup returned HTTP ${response.status}`)
         const result = await response.json()
         const segments = Object.entries(result.segments || {})
-          .filter(([kind]) => ['intro', 'recap', 'preview'].includes(kind))
+          .filter(([kind]) => kind === 'credits')
           .map(([kind, segment]) => ({ ...segment, kind }))
           .filter((segment) => Number.isFinite(segment.start))
         setEpisodeSegments(segments)
+        setHasNextEpisode(result.hasNextEpisode === true)
       })
       .catch((error) => {
         if (error.name !== 'AbortError') {
@@ -215,24 +222,16 @@ function EmbedPage({ route }) {
     return () => controller.abort()
   }, [episode, route.id, route.kind, season])
 
+  const outroStart = episodeSegments.find((segment) => segment.kind === 'credits')?.start
+  const upNextStart = outroStart ?? (duration > 60 ? duration - 30 : null)
+
   useEffect(() => {
-    const segmentActive = episodeSegments.some((segment) => {
-      const end = segment.end ?? (segment.kind === 'preview' ? duration : null)
-      return Number.isFinite(end) && currentTime >= segment.start && currentTime < end
-    })
-    if (segmentActive) {
-      window.clearTimeout(providerOverlayHideTimer.current)
-      providerOverlayHideTimer.current = null
-      setProviderOverlayVisible(true)
+    if (!hasNextEpisode || !autoNextEnabled || upNextStart === null || currentTime < upNextStart - 1) {
+      setUpNextMaskVisible(false)
       return
     }
-    if (providerOverlayVisible && !providerOverlayHideTimer.current) {
-      providerOverlayHideTimer.current = window.setTimeout(() => {
-        setProviderOverlayVisible(false)
-        providerOverlayHideTimer.current = null
-      }, 2000)
-    }
-  }, [currentTime, duration, episodeSegments, providerOverlayVisible])
+    setUpNextMaskVisible(true)
+  }, [autoNextEnabled, currentTime, hasNextEpisode, upNextStart])
 
   useEffect(() => {
     if (!hasStartedPlayback) return
@@ -245,7 +244,6 @@ function EmbedPage({ route }) {
   }, [hasStartedPlayback, playing])
 
   useEffect(() => () => {
-    window.clearTimeout(providerOverlayHideTimer.current)
     window.clearTimeout(playbackIndicatorTimer.current)
   }, [])
 
@@ -304,8 +302,14 @@ function EmbedPage({ route }) {
       if (event.source !== iframeRef.current?.contentWindow || !isCinesrcMessage(event)) return
       if (!CINESRC_EVENTS.includes(event.data.type)) return
       setOriginStatus(event.data.type)
+      if (
+        awaitingProviderReload.current
+        && event.data.type !== 'cinesrc:ready'
+        && event.data.type !== 'cinesrc:nextepisode'
+      ) return
       if (event.data.type === 'cinesrc:ready') {
-        if (params.get('autoplay') !== 'false' && !playRequested.current) {
+        awaitingProviderReload.current = false
+        if (autoplayEnabled.current && !playRequested.current) {
           playRequested.current = true
           try { command('play') } catch (error) { setPlaybackError(error.message) }
         }
@@ -316,13 +320,75 @@ function EmbedPage({ route }) {
         command('getPaused')
       }
       if (event.data.type === 'cinesrc:play') {
+        providerIsPlaying.current = true
         setPlaying(true)
         setHasStartedPlayback(true)
       }
-      if (event.data.type === 'cinesrc:pause') setPlaying(false)
+      if (event.data.type === 'cinesrc:pause') {
+        providerIsPlaying.current = false
+        setPlaying(false)
+      }
+      if (event.data.type === 'cinesrc:ended' && route.kind === 'tv') {
+        providerIsPlaying.current = false
+        mediaAvailable.current = false
+        setHasPlayableMedia(false)
+        setPlaying(false)
+        setUpNextMaskVisible(false)
+      }
+      if (event.data.type === 'cinesrc:nextepisode') {
+        setUpNextMaskVisible(false)
+        const nextSeason = Number(event.data.season)
+        const nextEpisode = Number(event.data.episode)
+        if (
+          route.kind === 'tv'
+          && Number.isSafeInteger(nextSeason)
+          && nextSeason > 0
+          && Number.isSafeInteger(nextEpisode)
+          && nextEpisode > 0
+          && (nextSeason !== season || nextEpisode !== episode)
+        ) {
+          const nextProgressKey = `cinesrc:progress:tv:${route.id}:${nextSeason}:${nextEpisode}`
+          const resumeTime = Number(localStorage.getItem(nextProgressKey) || 0)
+          const nextUrl = buildCinesrcEpisodeUrl(
+            route.id,
+            window.location.search,
+            nextSeason,
+            nextEpisode,
+            resumeTime,
+          )
+          const nextProviderUrl = new URL(nextUrl)
+          window.history.replaceState({}, '', `${nextProviderUrl.pathname}${nextProviderUrl.search}`)
+          setSeason(nextSeason)
+          setEpisode(nextEpisode)
+          setEmbedUrl(nextUrl)
+          autoplayEnabled.current = true
+          playRequested.current = false
+          mediaAvailable.current = false
+          awaitingProviderReload.current = true
+          providerIsPlaying.current = false
+          setHasPlayableMedia(false)
+          setProviderUnavailable(false)
+          setPlaybackError('')
+          setPlaying(false)
+          setCurrentTime(0)
+          setDuration(0)
+          setSubtitleTime(0)
+          setHasStartedPlayback(false)
+          setEpisodeSegments([])
+          setHasNextEpisode(false)
+          setSubtitleResults([])
+          setSubtitleLoading(false)
+          setSubtitleError('')
+          setSubtitleCues([])
+          setActiveSubtitleLanguage('')
+          setSubtitleOffset(0)
+          setSubtitlesOpen(false)
+          setPlaybackIndicator(null)
+        }
+      }
       if (event.data.type === 'cinesrc:timeupdate') {
         if (Number.isFinite(event.data.currentTime)) setCurrentTime(event.data.currentTime)
-        if (Number.isFinite(event.data.currentTime) && event.data.currentTime > 0) {
+        if (isPlaybackProgressEvent(event.data, providerIsPlaying.current)) {
           mediaAvailable.current = true
           setHasPlayableMedia(true)
           setProviderUnavailable(false)
@@ -332,7 +398,6 @@ function EmbedPage({ route }) {
           setDuration(event.data.duration)
           if (event.data.duration > 0) {
             mediaAvailable.current = true
-            setHasPlayableMedia(true)
             setProviderUnavailable(false)
             setPlaybackError('')
           }
@@ -342,7 +407,6 @@ function EmbedPage({ route }) {
         setDuration(event.data.duration)
         if (event.data.duration > 0) {
           mediaAvailable.current = true
-          setHasPlayableMedia(true)
           setProviderUnavailable(false)
           setPlaybackError('')
         }
@@ -357,14 +421,16 @@ function EmbedPage({ route }) {
           setDuration(event.data.result)
           if (event.data.result > 0) {
             mediaAvailable.current = true
-            setHasPlayableMedia(true)
             setProviderUnavailable(false)
             setPlaybackError('')
           }
         }
         if (event.data.command === 'getVolume' && Number.isFinite(event.data.result)) setVolume(event.data.result)
         if (event.data.command === 'getMuted' && typeof event.data.result === 'boolean') setMuted(event.data.result)
-        if (event.data.command === 'getPaused' && typeof event.data.result === 'boolean') setPlaying(!event.data.result)
+        if (event.data.command === 'getPaused' && typeof event.data.result === 'boolean') {
+          providerIsPlaying.current = !event.data.result
+          setPlaying(!event.data.result)
+        }
       }
       if (event.data.type === 'cinesrc:error') {
         const message = typeof event.data.error === 'string' ? event.data.error : 'The provider could not start this video.'
@@ -453,38 +519,6 @@ function EmbedPage({ route }) {
     } catch {
       setIsFullscreen(true)
     }
-  }
-
-  const navigateEpisode = (nextSeason, nextEpisode) => {
-    const nextParams = new URLSearchParams(window.location.search)
-    nextParams.set('s', String(nextSeason))
-    nextParams.set('e', String(nextEpisode))
-    nextParams.delete('t')
-    const savedTime = Number(localStorage.getItem(`cinesrc:progress:tv:${route.id}:${nextSeason}:${nextEpisode}`) || 0)
-    if (Number.isFinite(savedTime) && savedTime > 0) nextParams.set('t', String(savedTime))
-    nextParams.set('continueprompt', 'false')
-    const nextUrl = buildProviderUrl('tv', route.id, `?${nextParams}`)
-    setSeason(nextSeason)
-    setEpisode(nextEpisode)
-    setPlaybackError('')
-    setProviderUnavailable(false)
-    setHasStartedPlayback(false)
-    setSubtitlesOpen(false)
-    setSubtitleResults([])
-    setSubtitleLoading(false)
-    setSubtitleError('')
-    setSubtitleCues([])
-    setActiveSubtitleLanguage('')
-    setSubtitleOffset(0)
-    setEpisodeSegments([])
-    setProviderOverlayVisible(false)
-    window.clearTimeout(providerOverlayHideTimer.current)
-    providerOverlayHideTimer.current = null
-    playRequested.current = false
-    mediaAvailable.current = false
-    setHasPlayableMedia(false)
-    setEmbedUrl(nextUrl)
-    window.history.replaceState({}, '', `/embed/tv/${route.id}?${nextParams}`)
   }
 
   const restartPlayback = () => {
@@ -576,7 +610,7 @@ function EmbedPage({ route }) {
           onPointerDown={() => layoutRef.current?.focus({ preventScroll: true })}
           onClick={(event) => {
             revealControls()
-            if (event.target.closest?.('button, a, input')) return
+            if (event.target.closest?.('button, a, input, .up-next-overlay-mask')) return
             if (hasPlayableMedia) command(playing ? 'pause' : 'play')
           }}
         >
@@ -589,16 +623,7 @@ function EmbedPage({ route }) {
               ? <svg width="43" height="43" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true"><path d="M8 5v14" /><path d="M16 5v14" /></svg>
               : <svg width="43" height="43" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>}
           </div>}
-          {hasPlayableMedia && providerOverlayVisible && <div className="provider-overlay-mask" aria-hidden="true">
-            <img src="/flick.png" alt="" />
-          </div>}
-      {hasPlayableMedia && route.kind === 'tv' && <div className="episode-nav" aria-label="Episode navigation">
-        <label>Season<input type="number" min="1" value={season} onChange={(e) => setSeason(Math.max(1, Number(e.target.value || 1)))} /></label>
-        <label>Episode<input type="number" min="1" value={episode} onChange={(e) => setEpisode(Math.max(1, Number(e.target.value || 1)))} /></label>
-        <button onClick={() => navigateEpisode(season, episode)}>Go</button>
-        <button onClick={() => navigateEpisode(season, episode - 1)} disabled={episode <= 1}>Previous</button>
-        <button onClick={() => navigateEpisode(season, episode + 1)}>Next</button>
-      </div>}
+          {hasPlayableMedia && upNextMaskVisible && <div className="up-next-overlay-mask" aria-hidden="true" />}
       {playbackError && !providerUnavailable && <div className="playback-error" role="status">
         <span>{playbackError}</span>
         <button onClick={() => {
@@ -607,6 +632,8 @@ function EmbedPage({ route }) {
           setHasPlayableMedia(false)
           setPlaying(false)
           mediaAvailable.current = false
+          providerIsPlaying.current = false
+          awaitingProviderReload.current = true
           playRequested.current = false
           setEmbedUrl((url) => `${url}${url.includes('?') ? '&' : '?'}retry=${Date.now()}`)
         }}>Retry</button>

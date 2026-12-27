@@ -1,18 +1,28 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildCinesrcEmbedUrl, CINESRC_ORIGIN } from '../src/player/adapters/cinesrc.js'
+import { buildCinesrcEmbedUrl, buildCinesrcEpisodeUrl, CINESRC_ORIGIN } from '../src/player/adapters/cinesrc.js'
 import { mergePlayerTheme, themeToCssVariables } from '../src/player/theme.js'
 import { isCinesrcMessage, createCinesrcBridge } from '../src/player/postMessageBridge.js'
-import { CINESRC_EVENTS } from '../src/player/events.js'
+import { CINESRC_EVENTS, isPlaybackProgressEvent } from '../src/player/events.js'
 import { findSubtitleCue, parseSubtitleCues } from '../src/player/subtitles.js'
 import { searchOpenSubtitles } from '../server/openSubtitles.js'
 import { parseTmdbTitle } from '../server/tmdbMetadata.js'
-import { normalizeSegment } from '../server/segments.js'
+import { hasNextEpisode, normalizeSegment } from '../server/segments.js'
 
 test('normalizes intro segment timestamps in seconds or milliseconds', () => {
   assert.deepEqual(normalizeSegment({ start_ms: 12500, end_ms: 30000 }), { start: 12.5, end: 30 })
   assert.deepEqual(normalizeSegment({ start_sec: 12.5, end_sec: 30 }), { start: 12.5, end: 30 })
   assert.deepEqual(normalizeSegment({ start_sec: 12.5 }), { start: 12.5, end: null })
+})
+
+test('detects when a TV episode has a following episode', () => {
+  const seasons = [
+    { season_number: 1, episode_count: 8 },
+    { season_number: 2, episode_count: 6 },
+  ]
+  assert.equal(hasNextEpisode(seasons, 1, 8), true)
+  assert.equal(hasNextEpisode(seasons, 2, 5), true)
+  assert.equal(hasNextEpisode(seasons, 2, 6), false)
 })
 
 test('builds movie and TV upstream embed URLs', () => {
@@ -21,6 +31,26 @@ test('builds movie and TV upstream embed URLs', () => {
     buildCinesrcEmbedUrl('tv', '1396', '?s=1&e=1'),
     `${CINESRC_ORIGIN}/embed/tv/1396?s=1&e=1`,
   )
+})
+
+test('builds an autoplaying provider URL for a next TV episode', () => {
+  const url = new URL(buildCinesrcEpisodeUrl(
+    '1396',
+    '?season=1&episode=8&t=240&autonext=true',
+    2,
+    1,
+    75,
+  ))
+  assert.equal(url.pathname, '/embed/tv/1396')
+  assert.equal(url.searchParams.get('s'), '2')
+  assert.equal(url.searchParams.get('e'), '1')
+  assert.equal(url.searchParams.get('t'), '75')
+  assert.equal(url.searchParams.get('autoplay'), 'true')
+  assert.equal(url.searchParams.get('autonext'), 'true')
+  assert.equal(url.searchParams.get('controls'), 'false')
+  assert.equal(url.searchParams.get('continueprompt'), 'false')
+  assert.equal(url.searchParams.has('season'), false)
+  assert.equal(url.searchParams.has('episode'), false)
 })
 
 test('rejects invalid TMDB IDs and media types', () => {
@@ -63,6 +93,13 @@ test('exports the complete documented CineSrc event names', () => {
   assert.ok(CINESRC_EVENTS.includes('cinesrc:nextepisode'))
   assert.ok(CINESRC_EVENTS.includes('cinesrc:response'))
   assert.equal(CINESRC_EVENTS.length, 16)
+})
+
+test('only reveals the provider after playback advances', () => {
+  assert.equal(isPlaybackProgressEvent({ type: 'cinesrc:loadedmetadata', currentTime: 1 }, true), false)
+  assert.equal(isPlaybackProgressEvent({ type: 'cinesrc:timeupdate', currentTime: 0 }, true), false)
+  assert.equal(isPlaybackProgressEvent({ type: 'cinesrc:timeupdate', currentTime: 1 }, false), false)
+  assert.equal(isPlaybackProgressEvent({ type: 'cinesrc:timeupdate', currentTime: 1 }, true), true)
 })
 
 test('parses SRT and WebVTT cues and applies subtitle timing offset', () => {

@@ -16,3 +16,12 @@ export const CINESRC_EVENTS = Object.freeze([
   'cinesrc:error',
   'cinesrc:response',
 ])
+
+export function isPlaybackProgressEvent(event, isPlaying) {
+  return Boolean(
+    isPlaying
+    && event?.type === 'cinesrc:timeupdate'
+    && Number.isFinite(event.currentTime)
+    && event.currentTime > 0,
+  )
+}
