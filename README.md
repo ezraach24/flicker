@@ -40,3 +40,10 @@ The local skip control only appears during an explicitly marked interval. Supply
 ## Resume and account behavior
 
 The app persists playback timestamps locally, keyed by TMDB ID or TV season/episode, and automatically passes a saved timestamp to the provider when the embed loads. Continue Watching remains available on the home page; Restart is in the player's More actions menu. Cross-device/account synchronization requires a real authenticated backend; no account backend or credentials were available, so this build intentionally provides local persistence only.
+
+
+## Offline app shell and authorised media
+
+The frontend app shell is cached by a service worker so the interface and locally saved Continue Watching data can still load after the site has been opened online once. This does not cache third-party CineSrc streams, and it cannot make provider-hosted films available when that provider is offline.
+
+For media you own or are licensed to play, the embed route also accepts a direct browser-playable media URL through the `media` query parameter, for example `/embed/movie/123?media=%2Fmedia%2Fsample.mp4`. In this mode the native HTML video element is used, the complete frame is shown with `object-fit: contain`, and a synced blurred copy fills the surrounding space without cropping the movie. Media files must be hosted by your app or another source that permits playback; third-party cross-origin media may require suitable CORS headers.
