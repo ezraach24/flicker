@@ -53,6 +53,7 @@ function buildProviderUrl(kind, id, query = '') {
     providerParams.delete(parameter)
   }
   if (!providerParams.has('quality')) providerParams.set('quality', '1080')
+  providerParams.set('controls', 'true')
   providerParams.set('continueprompt', 'false')
   return buildCinesrcEmbedUrl(kind, id, `?${providerParams}`)
 }
