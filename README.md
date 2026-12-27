@@ -19,6 +19,7 @@ Open `http://localhost:4173`.
 - `/embed/tv/:tmdbId?s=1&e=1` - authorized TV embed
 - `/api/embed/movie/:tmdbId` - embed validation and upstream URL
 - `/api/embed/tv/:tmdbId?s=1&e=1` - TV embed validation
+- `/api/metadata/:kind/:tmdbId` - TMDB title lookup for the player overlay
 - `/api/health` - service status
 
 ## Integration boundaries
@@ -31,11 +32,17 @@ Playback availability, server selection, subtitles, quality choices, DRM restric
 
 The embed page forwards supported commands to the upstream player through `cinesrc:command` and relays authenticated-origin events to its parent window. Production integrations must validate `event.origin === "https://cinesrc.st"` and the exact iframe source.
 
-The local control strip overlays the full-viewport provider iframe and sends play/pause, seek, volume/mute, and fullscreen actions to it. Controls appear on pointer movement/activity and hide after two seconds without activity. Progress and playback state update from documented player events/responses. The iframe requests `controls=false` to suppress the provider's control toolbar and stays hidden until it reports playable media. If media never becomes available, a timed retry/open-provider error replaces its internal source-probing splash. The provider's source/quality/subtitle UI is unavailable inside this custom shell because the public embed API does not expose equivalent selection commands. Picture-in-Picture and casting are disabled because no iframe command/source handle for them is documented. To approximate `object-fit: cover` and move provider metadata out of the visible frame, the iframe is scaled and panned using a 2.35:1 cinematic aspect estimate because CineSrc does not expose its video dimensions; this can over-crop other aspect ratios.
+The local control strip overlays the full-viewport provider iframe and sends play/pause, seek, volume/mute, and fullscreen actions to it. Controls appear on pointer movement/activity and hide after two seconds without activity. Progress and playback state update from documented player events/responses. The iframe requests `controls=false` to suppress the provider's control toolbar and stays hidden until it reports playable media. If media never becomes available, a timed retry/open-provider error replaces its internal source-probing splash. The provider's source/quality/subtitle UI is unavailable inside this custom shell because the public embed API does not expose equivalent selection commands. Picture-in-Picture and casting are disabled because no iframe command/source handle for them is documented. The provider iframe is left at its native size rather than being scaled or panned based on an estimated aspect ratio, avoiding cropped or off-center video.
 
-The local skip control only appears during an explicitly marked interval. Supply `introStart` and `introEnd`, or `recapStart` and `recapEnd`, as seconds in the embed URL; invalid or out-of-duration markers are ignored. No automatic or guessed skip timings are added. The fullscreen control requests fullscreen on the outer player root and falls back to viewport-filling layout if browser fullscreen permission is denied.
+Provider-native Skip Intro, Skip Recap, and similar segment buttons are replaced by the Flicker logo during detected episode segments. The overlay matches the segment button area and remains for two seconds after the segment ends. The local player does not add replacement skip controls. The fullscreen control requests fullscreen on the outer player root and falls back to viewport-filling layout if browser fullscreen permission is denied.
 
-`title` and `year` can optionally be passed to the embed URL for the local title overlay. Without those values, the overlay uses the content kind and TMDB ID; the app has no TMDB credentials to fetch metadata.
+## Subtitles
+
+Opening the player’s Subtitles menu automatically loads up to 50 OpenSubtitles results across languages for the current TMDB movie or TV episode. Each result shows its language and hearing-impaired status; selecting one displays its SRT/WebVTT cues over the embed. Copy `.env.example` to `.env` and add `OPENSUBTITLES_API_KEY`, `OPENSUBTITLES_USERNAME`, and `OPENSUBTITLES_PASSWORD`; `OPENSUBTITLES_APP_NAME` is optional and defaults to `Flicker`. `npm run dev` and `npm run preview` load this private file automatically. The API key is used for searching, and the account credentials are used server-side to download files. `.env` is ignored by Git; never put these values in frontend code or a public embed URL. See the [OpenSubtitles API documentation](https://opensubtitles.stoplight.io/docs/opensubtitles-api/) for API access requirements.
+
+Subtitle cues follow the playback time reported by the provider. The player includes a manual half-second offset control. Because the stream runs in a cross-origin iframe, this application cannot capture or analyze its audio to perform speech-based alignment; accuracy depends on choosing a subtitle release matching the stream.
+
+The player overlay uses an optional `title` URL parameter, built-in demo titles, or looks up the title from the public TMDB page for the supplied ID. If TMDB is unavailable, it falls back to the content kind and ID. Movie and TV title data is provided by TMDB and is not endorsed or certified by TMDB.
 
 ## Resume and account behavior
 

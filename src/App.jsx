@@ -3,6 +3,7 @@ import { themeToCssVariables } from './player/theme.js'
 import { buildCinesrcEmbedUrl, CINESRC_ORIGIN } from './player/adapters/cinesrc.js'
 import { createCinesrcBridge, isCinesrcMessage } from './player/postMessageBridge.js'
 import { CINESRC_EVENTS } from './player/events.js'
+import { findSubtitleCue, parseSubtitleCues } from './player/subtitles.js'
 import PlayerControls from './player/PlayerControls.jsx'
 import './App.css'
 
@@ -42,6 +43,42 @@ const formatTime = (seconds) => {
     : `${minutes}:${String(secs).padStart(2, '0')}`
 }
 
+function subtitleLanguageLabel(code) {
+  const normalized = String(code || '').toLowerCase()
+  if (!normalized || normalized === 'unknown') return 'Other'
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'language' }).of(normalized) || normalized.toUpperCase()
+  } catch {
+    return normalized.toUpperCase()
+  }
+}
+
+async function fetchSubtitleCatalog(kind, id, season, episode, signal) {
+  const query = new URLSearchParams({ kind, id })
+  if (kind === 'tv') {
+    query.set('season', String(season))
+    query.set('episode', String(episode))
+  }
+  const response = await fetch(`/api/subtitles/search?${query}`, { signal })
+  const result = await response.json()
+  if (!response.ok) throw new Error(result.error || 'Subtitle search failed.')
+  return result.subtitles || []
+}
+
+async function fetchSubtitleFile(fileId, signal) {
+  const response = await fetch('/api/subtitles/download', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileId }),
+    signal,
+  })
+  const result = await response.json()
+  if (!response.ok) throw new Error(result.error || 'Could not load this subtitle.')
+  const cues = parseSubtitleCues(result.text)
+  if (!cues.length) throw new Error('This subtitle file has no supported SRT or WebVTT cues.')
+  return cues
+}
+
 const demoMetadata = {
   '1084242': { title: 'Zootopia 2' },
   '550': { title: 'Fight Club' },
@@ -62,14 +99,30 @@ function EmbedPage({ route }) {
   const [providerUnavailable, setProviderUnavailable] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
+  const [hasStartedPlayback, setHasStartedPlayback] = useState(false)
   const [volume, setVolume] = useState(1)
   const [muted, setMuted] = useState(false)
   const [playing, setPlaying] = useState(false)
+  const [subtitlesOpen, setSubtitlesOpen] = useState(false)
+  const [subtitleRetry, setSubtitleRetry] = useState(0)
+  const [subtitleResults, setSubtitleResults] = useState([])
+  const [subtitleLoading, setSubtitleLoading] = useState(false)
+  const [subtitleError, setSubtitleError] = useState('')
+  const [subtitleCues, setSubtitleCues] = useState([])
+  const [activeSubtitleLanguage, setActiveSubtitleLanguage] = useState('')
+  const [subtitleOffset, setSubtitleOffset] = useState(0)
+  const [subtitleTime, setSubtitleTime] = useState(0)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [controlsVisible, setControlsVisible] = useState(true)
+  const [episodeSegments, setEpisodeSegments] = useState([])
+  const [providerOverlayVisible, setProviderOverlayVisible] = useState(false)
+  const [playbackIndicator, setPlaybackIndicator] = useState(null)
+  const [titleLookup, setTitleLookup] = useState({ key: '', title: '' })
   const iframeRef = useRef(null)
   const layoutRef = useRef(null)
   const controlsHideTimer = useRef(null)
+  const providerOverlayHideTimer = useRef(null)
+  const playbackIndicatorTimer = useRef(null)
   const playRequested = useRef(false)
   const mediaAvailable = useRef(false)
   const params = useMemo(() => new URLSearchParams(window.location.search), [])
@@ -88,25 +141,124 @@ function EmbedPage({ route }) {
   const upstream = embedUrl
   const controlsEnabled = params.get('controls') !== 'false'
   const metadata = demoMetadata[route.id]
-  const videoTitle = params.get('title') || metadata?.title || (route.kind === 'tv' ? `Series · ${route.id}` : `Movie · ${route.id}`)
-  const skipMarker = (() => {
-    for (const kind of ['intro', 'recap']) {
-      const startValue = params.get(`${kind}Start`)
-      const endValue = params.get(`${kind}End`)
-      if (startValue === null || endValue === null) continue
-      const start = Number(startValue)
-      const end = Number(endValue)
-      if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start && duration > 0 && end <= duration) {
-        return { kind, start, end }
-      }
+  const explicitTitle = params.get('title')
+  const titleKey = `${route.kind}:${route.id}`
+  const fetchedTitle = titleLookup.key === titleKey ? titleLookup.title : ''
+  const videoTitle = explicitTitle || metadata?.title || fetchedTitle || (route.kind === 'tv' ? `Series · ${route.id}` : `Movie · ${route.id}`)
+  const subtitleLanguages = useMemo(() => {
+    const languages = new Map()
+    subtitleResults.forEach((subtitle) => {
+      const code = String(subtitle.language || 'unknown').toLowerCase()
+      if (!languages.has(code)) languages.set(code, { code, name: subtitleLanguageLabel(code) })
+    })
+    return [...languages.values()].sort((left, right) => left.name.localeCompare(right.name))
+  }, [subtitleResults])
+  const activeSubtitleCue = useMemo(
+    () => findSubtitleCue(subtitleCues, subtitleTime, subtitleOffset),
+    [subtitleCues, subtitleOffset, subtitleTime],
+  )
+
+  useEffect(() => {
+    const anchorTime = currentTime
+    const anchorClock = performance.now()
+    const updateSubtitleClock = () => {
+      setSubtitleTime(playing ? anchorTime + (performance.now() - anchorClock) / 1000 : anchorTime)
     }
-    return null
-  })()
-  const skipVisible = Boolean(skipMarker && currentTime >= skipMarker.start && currentTime < skipMarker.end)
+    updateSubtitleClock()
+    const timer = window.setInterval(updateSubtitleClock, 100)
+    return () => window.clearInterval(timer)
+  }, [currentTime, playing])
+
+  useEffect(() => {
+    if (explicitTitle || metadata?.title) return undefined
+
+    const controller = new AbortController()
+    fetch(`/api/metadata/${route.kind}/${route.id}`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Title lookup returned HTTP ${response.status}`)
+        const result = await response.json()
+        if (typeof result.title !== 'string' || !result.title.trim()) {
+          throw new Error('Title lookup returned an invalid response')
+        }
+        setTitleLookup({ key: titleKey, title: result.title.trim() })
+      })
+      .catch((error) => {
+        if (error.name !== 'AbortError') {
+          console.error(`Could not load title for ${route.kind} ${route.id}:`, error)
+        }
+      })
+
+    return () => controller.abort()
+  }, [explicitTitle, metadata?.title, route.kind, route.id, titleKey])
+
+  useEffect(() => {
+    if (route.kind !== 'tv') {
+      setEpisodeSegments([])
+      return undefined
+    }
+    const controller = new AbortController()
+    fetch(`/api/segments/tv/${route.id}?s=${season}&e=${episode}`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Segment lookup returned HTTP ${response.status}`)
+        const result = await response.json()
+        const segments = Object.entries(result.segments || {})
+          .filter(([kind]) => ['intro', 'recap', 'preview'].includes(kind))
+          .map(([kind, segment]) => ({ ...segment, kind }))
+          .filter((segment) => Number.isFinite(segment.start))
+        setEpisodeSegments(segments)
+      })
+      .catch((error) => {
+        if (error.name !== 'AbortError') {
+          console.error(`Could not load episode segments for TMDB ${route.id}:`, error)
+        }
+      })
+    return () => controller.abort()
+  }, [episode, route.id, route.kind, season])
+
+  useEffect(() => {
+    const segmentActive = episodeSegments.some((segment) => {
+      const end = segment.end ?? (segment.kind === 'preview' ? duration : null)
+      return Number.isFinite(end) && currentTime >= segment.start && currentTime < end
+    })
+    if (segmentActive) {
+      window.clearTimeout(providerOverlayHideTimer.current)
+      providerOverlayHideTimer.current = null
+      setProviderOverlayVisible(true)
+      return
+    }
+    if (providerOverlayVisible && !providerOverlayHideTimer.current) {
+      providerOverlayHideTimer.current = window.setTimeout(() => {
+        setProviderOverlayVisible(false)
+        providerOverlayHideTimer.current = null
+      }, 2000)
+    }
+  }, [currentTime, duration, episodeSegments, providerOverlayVisible])
+
+  useEffect(() => {
+    if (!hasStartedPlayback) return
+    setPlaybackIndicator(playing ? 'pause' : 'play')
+    window.clearTimeout(playbackIndicatorTimer.current)
+    playbackIndicatorTimer.current = window.setTimeout(() => {
+      setPlaybackIndicator(null)
+      playbackIndicatorTimer.current = null
+    }, 1200)
+  }, [hasStartedPlayback, playing])
+
+  useEffect(() => () => {
+    window.clearTimeout(providerOverlayHideTimer.current)
+    window.clearTimeout(playbackIndicatorTimer.current)
+  }, [])
 
   const command = useCallback((name, args = []) => {
     createCinesrcBridge(iframeRef.current, CINESRC_ORIGIN).send(name, args)
   }, [])
+
+  const seekTo = useCallback((time) => {
+    const targetTime = Math.max(0, Math.min(duration || Infinity, time))
+    setCurrentTime(targetTime)
+    setSubtitleTime(targetTime)
+    command('seek', [targetTime])
+  }, [command, duration])
 
   const scheduleControlsHide = useCallback(() => {
     window.clearTimeout(controlsHideTimer.current)
@@ -153,17 +305,20 @@ function EmbedPage({ route }) {
       if (!CINESRC_EVENTS.includes(event.data.type)) return
       setOriginStatus(event.data.type)
       if (event.data.type === 'cinesrc:ready') {
+        if (params.get('autoplay') !== 'false' && !playRequested.current) {
+          playRequested.current = true
+          try { command('play') } catch (error) { setPlaybackError(error.message) }
+        }
         command('getCurrentTime')
         command('getDuration')
         command('getVolume')
         command('getMuted')
         command('getPaused')
-        if (params.get('autoplay') !== 'false' && !playRequested.current) {
-          playRequested.current = true
-          try { command('play') } catch (error) { setPlaybackError(error.message) }
-        }
       }
-      if (event.data.type === 'cinesrc:play') setPlaying(true)
+      if (event.data.type === 'cinesrc:play') {
+        setPlaying(true)
+        setHasStartedPlayback(true)
+      }
       if (event.data.type === 'cinesrc:pause') setPlaying(false)
       if (event.data.type === 'cinesrc:timeupdate') {
         if (Number.isFinite(event.data.currentTime)) setCurrentTime(event.data.currentTime)
@@ -268,33 +423,19 @@ function EmbedPage({ route }) {
   }, [])
 
   useEffect(() => {
-    // The cross-origin provider hides media dimensions, so cover-crop its iframe using a cinematic aspect estimate.
-    const updateCoverScale = () => {
-      const layout = layoutRef.current
-      if (!layout || !layout.clientWidth || !layout.clientHeight) return
-      const pan = Math.min(340, Math.max(180, layout.clientWidth * 0.25))
-      const scale = Math.max(1, 2.35 * layout.clientHeight / layout.clientWidth, (layout.clientWidth + pan * 2) / layout.clientWidth)
-      layout.style.setProperty('--provider-cover-pan', `${pan}px`)
-      layout.style.setProperty('--provider-cover-scale', String(scale))
-    }
-    updateCoverScale()
-    window.addEventListener('resize', updateCoverScale)
-    document.addEventListener('fullscreenchange', updateCoverScale)
-    return () => {
-      window.removeEventListener('resize', updateCoverScale)
-      document.removeEventListener('fullscreenchange', updateCoverScale)
-    }
-  }, [])
-
-  useEffect(() => {
     const handleEscape = (event) => {
       if (event.key === 'Escape' && isFullscreen && document.fullscreenElement !== layoutRef.current) {
         setIsFullscreen(false)
       }
+      if (event.code !== 'Space' || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return
+      if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return
+      if (!controlsEnabled || providerUnavailable || !hasPlayableMedia) return
+      event.preventDefault()
+      command(playing ? 'pause' : 'play')
     }
     window.addEventListener('keydown', handleEscape)
     return () => window.removeEventListener('keydown', handleEscape)
-  }, [isFullscreen])
+  }, [command, controlsEnabled, hasPlayableMedia, isFullscreen, playing, providerUnavailable])
 
   const toggleFullscreen = () => {
     if (isFullscreen) {
@@ -327,6 +468,18 @@ function EmbedPage({ route }) {
     setEpisode(nextEpisode)
     setPlaybackError('')
     setProviderUnavailable(false)
+    setHasStartedPlayback(false)
+    setSubtitlesOpen(false)
+    setSubtitleResults([])
+    setSubtitleLoading(false)
+    setSubtitleError('')
+    setSubtitleCues([])
+    setActiveSubtitleLanguage('')
+    setSubtitleOffset(0)
+    setEpisodeSegments([])
+    setProviderOverlayVisible(false)
+    window.clearTimeout(providerOverlayHideTimer.current)
+    providerOverlayHideTimer.current = null
     playRequested.current = false
     mediaAvailable.current = false
     setHasPlayableMedia(false)
@@ -344,11 +497,75 @@ function EmbedPage({ route }) {
     }
   }
 
+  const selectSubtitleLanguage = async (languageCode) => {
+    const subtitle = subtitleResults.find((result) => result.language.toLowerCase() === languageCode)
+    if (!subtitle) return
+    setSubtitleLoading(true)
+    setSubtitleError('')
+    try {
+      const cues = await fetchSubtitleFile(subtitle.fileId)
+      setSubtitleCues(cues)
+      setActiveSubtitleLanguage(subtitleLanguageLabel(languageCode))
+      setSubtitleOffset(0)
+    } catch (error) {
+      setSubtitleError(error.message || 'Could not load this subtitle.')
+    } finally {
+      setSubtitleLoading(false)
+    }
+  }
+
+  const clearSubtitles = () => {
+    setSubtitleCues([])
+    setActiveSubtitleLanguage('')
+    setSubtitleOffset(0)
+  }
+
+  const retrySubtitles = () => setSubtitleRetry((attempt) => attempt + 1)
+
+  const toggleSubtitles = () => {
+    setSubtitlesOpen((open) => !open)
+  }
+
+  useEffect(() => {
+    if (!hasStartedPlayback) return undefined
+    const controller = new AbortController()
+    const loadSubtitles = async () => {
+      setSubtitleLoading(true)
+      setSubtitleError('')
+      setSubtitleResults([])
+      setSubtitleCues([])
+      setActiveSubtitleLanguage('')
+      setSubtitleOffset(0)
+      try {
+        const results = await fetchSubtitleCatalog(route.kind, route.id, season, episode, controller.signal)
+        if (controller.signal.aborted) return
+        setSubtitleResults(results)
+        if (!results.length) {
+          setSubtitleError('No subtitles were found for this title.')
+          return
+        }
+        const englishTrack = results.find((result) => ['en', 'eng'].includes(result.language.toLowerCase()))
+        const preferredTrack = englishTrack || results[0]
+        const cues = await fetchSubtitleFile(preferredTrack.fileId, controller.signal)
+        if (controller.signal.aborted) return
+        setSubtitleCues(cues)
+        setActiveSubtitleLanguage(subtitleLanguageLabel(preferredTrack.language))
+      } catch (error) {
+        if (!controller.signal.aborted) setSubtitleError(error.message || 'Could not load subtitles.')
+      } finally {
+        if (!controller.signal.aborted) setSubtitleLoading(false)
+      }
+    }
+    loadSubtitles()
+    return () => controller.abort()
+  }, [episode, hasStartedPlayback, route.id, route.kind, season, subtitleRetry])
+
   return (
     <main className="embed-page">
       <div
         className={`player-layout${isFullscreen ? ' is-fullscreen' : ''}${controlsVisible ? '' : ' controls-hidden'}`}
         ref={layoutRef}
+        tabIndex={-1}
         onPointerMove={revealControls}
         onPointerDown={revealControls}
         onClick={revealControls}
@@ -356,35 +573,26 @@ function EmbedPage({ route }) {
         <div
           className="player-stage"
           data-playable={hasPlayableMedia}
+          onPointerDown={() => layoutRef.current?.focus({ preventScroll: true })}
           onClick={(event) => {
             revealControls()
             if (event.target.closest?.('button, a, input')) return
             if (hasPlayableMedia) command(playing ? 'pause' : 'play')
           }}
         >
-          <div className="video-title-overlay">
+          {hasPlayableMedia && <div className="video-title-overlay">
             <strong>{videoTitle}</strong>
-          </div>
-          {skipVisible && <button className="custom-skip-button" type="button" onClick={() => command('seek', [skipMarker.end])}>
-            Skip {skipMarker.kind}
-          </button>}
-          {providerUnavailable && <div className="provider-unavailable" role="alert">
-            <strong>Video unavailable</strong>
-            <span>{playbackError}</span>
-            <div>
-              <button onClick={() => {
-                mediaAvailable.current = false
-                setHasPlayableMedia(false)
-                setProviderUnavailable(false)
-                setPlaybackError('')
-                setPlaying(false)
-                playRequested.current = false
-                setEmbedUrl((url) => `${url}${url.includes('?') ? '&' : '?'}retry=${Date.now()}`)
-              }}>Retry</button>
-              <a href={upstream} target="_blank" rel="noreferrer">Open provider</a>
-            </div>
           </div>}
-      {route.kind === 'tv' && <div className="episode-nav" aria-label="Episode navigation">
+          {hasPlayableMedia && activeSubtitleCue && <div className="player-subtitle-overlay" aria-live="off">{activeSubtitleCue.text}</div>}
+          {hasPlayableMedia && playbackIndicator && <div className="playback-indicator" aria-live="polite">
+            {playbackIndicator === 'pause'
+              ? <svg width="43" height="43" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true"><path d="M8 5v14" /><path d="M16 5v14" /></svg>
+              : <svg width="43" height="43" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>}
+          </div>}
+          {hasPlayableMedia && providerOverlayVisible && <div className="provider-overlay-mask" aria-hidden="true">
+            <img src="/flick.png" alt="" />
+          </div>}
+      {hasPlayableMedia && route.kind === 'tv' && <div className="episode-nav" aria-label="Episode navigation">
         <label>Season<input type="number" min="1" value={season} onChange={(e) => setSeason(Math.max(1, Number(e.target.value || 1)))} /></label>
         <label>Episode<input type="number" min="1" value={episode} onChange={(e) => setEpisode(Math.max(1, Number(e.target.value || 1)))} /></label>
         <button onClick={() => navigateEpisode(season, episode)}>Go</button>
@@ -424,16 +632,22 @@ function EmbedPage({ route }) {
           playing={playing}
           fullscreen={isFullscreen}
           onPlayPause={() => command(playing ? 'pause' : 'play')}
-          onSeek={(time) => command('seek', [time])}
+          onSeek={seekTo}
           onRestart={restartPlayback}
           onVolume={(value) => { setVolume(value); command('setVolume', [value]); command('setMuted', [false]) }}
           onToggleMute={() => command('setMuted', [!muted])}
           onFullscreen={toggleFullscreen}
-          onPictureInPicture={() => {}}
-          pipSupported={false}
-          onCast={() => {}}
-          castSupported={false}
-          onSubtitles={() => {}}
+          subtitlesOpen={subtitlesOpen}
+          subtitleLanguages={subtitleLanguages}
+          subtitleLoading={subtitleLoading}
+          subtitleError={subtitleError}
+          subtitleOffset={subtitleOffset}
+          activeSubtitleLanguage={activeSubtitleLanguage}
+          onToggleSubtitles={toggleSubtitles}
+          onSearchSubtitles={retrySubtitles}
+          onSelectSubtitleLanguage={selectSubtitleLanguage}
+          onClearSubtitles={clearSubtitles}
+          onSubtitleOffset={setSubtitleOffset}
         />}
         <div className="embed-status" data-status={originStatus} aria-live="polite">
           <span className="status-dot" />
@@ -570,7 +784,7 @@ function Docs() {
           <h3>TV show</h3><pre>{`<iframe src="https://cinesrc.st/embed/tv/1396?s=1&e=1" width="100%" height="100%" frameborder="0" allowfullscreen allow="autoplay; fullscreen; picture-in-picture"></iframe>`}</pre>
         </section>
         <section id="parameters"><h2>Parameters</h2>
-          <div className="params-table"><div><code>seek</code><span>Seek button duration, 1–99 seconds</span></div><div><code>autoplay</code><span>Auto-start playback</span></div><div><code>muted</code><span>Start muted</span></div><div><code>color</code><span>Accent hex without or with #</span></div><div><code>controls</code><span>Show player controls</span></div><div><code>back</code><span>Redirect URL or close</span></div><div><code>autonext</code><span>Advance to the next episode</span></div><div><code>autoskip</code><span>Automatically skip intro/recap</span></div><div><code>prioritize</code><span>Prefer the last-used server</span></div><div><code>lastserver</code><span>Preferred server ID</span></div><div><code>quality</code><span>Preferred quality: 1080, 720, 480</span></div><div><code>t</code></div></div>
+          <div className="params-table"><div><code>seek</code><span>Seek button duration, 1–99 seconds</span></div><div><code>autoplay</code><span>Auto-start playback</span></div><div><code>muted</code><span>Start muted</span></div><div><code>color</code><span>Accent hex without or with #</span></div><div><code>controls</code><span>Show player controls</span></div><div><code>back</code><span>Redirect URL or close</span></div><div><code>autonext</code><span>Advance to the next episode</span></div><div><code>prioritize</code><span>Prefer the last-used server</span></div><div><code>lastserver</code><span>Preferred server ID</span></div><div><code>quality</code><span>Preferred quality: 1080, 720, 480</span></div><div><code>t</code></div></div>
         </section>
         <section id="events"><h2>PostMessage events</h2>
           <pre>{`window.addEventListener('message', (event) => {
@@ -599,7 +813,6 @@ function ConfigPage() {
   const [seek, setSeek] = useState('10')
   const [ratio, setRatio] = useState('16:9')
   const [autonext, setAutonext] = useState(true)
-  const [autoskip, setAutoskip] = useState(false)
   const [quality, setQuality] = useState('')
   const [lastserver, setLastserver] = useState('')
   const [startTime, setStartTime] = useState('')
@@ -612,14 +825,13 @@ function ConfigPage() {
       controls: String(controls),
       color: accent,
       autonext: String(autonext),
-      autoskip: String(autoskip),
       continueprompt: 'false',
     })
     if (quality) params.set('quality', quality)
     if (lastserver) params.set('lastserver', lastserver)
     if (startTime) params.set('t', startTime)
     return `${window.location.origin}/embed/movie/1084242?${params}`
-  }, [accent, controls, autoplay, muted, seek, autonext, autoskip, quality, lastserver, startTime])
+  }, [accent, controls, autoplay, muted, seek, autonext, quality, lastserver, startTime])
 
   return (
     <main className="config-page">
@@ -635,7 +847,6 @@ function ConfigPage() {
           <label className="toggle-row"><span>Autoplay</span><input type="checkbox" checked={autoplay} onChange={(e) => setAutoplay(e.target.checked)} /></label>
           <label className="toggle-row"><span>Muted</span><input type="checkbox" checked={muted} onChange={(e) => setMuted(e.target.checked)} /></label>
           <label className="toggle-row"><span>Auto-next episode</span><input type="checkbox" checked={autonext} onChange={(e) => setAutonext(e.target.checked)} /></label>
-          <label className="toggle-row"><span>Auto-skip intro</span><input type="checkbox" checked={autoskip} onChange={(e) => setAutoskip(e.target.checked)} /></label>
           <label>Preferred quality<select value={quality} onChange={(e) => setQuality(e.target.value)}><option value="">Provider default</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option></select></label>
           <label>Preferred server ID<input value={lastserver} onChange={(e) => setLastserver(e.target.value)} placeholder="Provider server ID" /></label>
           <label>Start time (seconds)<input value={startTime} onChange={(e) => setStartTime(e.target.value.replace(/\D/g, ''))} inputMode="numeric" placeholder="0" /></label>

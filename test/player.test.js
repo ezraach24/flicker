@@ -4,6 +4,16 @@ import { buildCinesrcEmbedUrl, CINESRC_ORIGIN } from '../src/player/adapters/cin
 import { mergePlayerTheme, themeToCssVariables } from '../src/player/theme.js'
 import { isCinesrcMessage, createCinesrcBridge } from '../src/player/postMessageBridge.js'
 import { CINESRC_EVENTS } from '../src/player/events.js'
+import { findSubtitleCue, parseSubtitleCues } from '../src/player/subtitles.js'
+import { searchOpenSubtitles } from '../server/openSubtitles.js'
+import { parseTmdbTitle } from '../server/tmdbMetadata.js'
+import { normalizeSegment } from '../server/segments.js'
+
+test('normalizes intro segment timestamps in seconds or milliseconds', () => {
+  assert.deepEqual(normalizeSegment({ start_ms: 12500, end_ms: 30000 }), { start: 12.5, end: 30 })
+  assert.deepEqual(normalizeSegment({ start_sec: 12.5, end_sec: 30 }), { start: 12.5, end: 30 })
+  assert.deepEqual(normalizeSegment({ start_sec: 12.5 }), { start: 12.5, end: null })
+})
 
 test('builds movie and TV upstream embed URLs', () => {
   assert.equal(buildCinesrcEmbedUrl('movie', '1084242'), `${CINESRC_ORIGIN}/embed/movie/1084242`)
@@ -53,4 +63,71 @@ test('exports the complete documented CineSrc event names', () => {
   assert.ok(CINESRC_EVENTS.includes('cinesrc:nextepisode'))
   assert.ok(CINESRC_EVENTS.includes('cinesrc:response'))
   assert.equal(CINESRC_EVENTS.length, 16)
+})
+
+test('parses SRT and WebVTT cues and applies subtitle timing offset', () => {
+  const cues = parseSubtitleCues([
+    '1',
+    '00:00:01,000 --> 00:00:03,000',
+    '<i>Hello</i>',
+    '',
+    '00:00:05.000 --> 00:00:06.500',
+    'Goodbye',
+  ].join('\n'))
+  assert.deepEqual(cues, [
+    { start: 1, end: 3, text: 'Hello' },
+    { start: 5, end: 6.5, text: 'Goodbye' },
+  ])
+  assert.equal(findSubtitleCue(cues, 2.5, 0.5).text, 'Hello')
+  assert.equal(findSubtitleCue(cues, 3), null)
+})
+
+test('searches all subtitle languages and maps results for the player', async () => {
+  const previousKey = process.env.OPENSUBTITLES_API_KEY
+  const previousFetch = globalThis.fetch
+  process.env.OPENSUBTITLES_API_KEY = 'test-api-key'
+  globalThis.fetch = async (url, options) => {
+    const requestUrl = new URL(url)
+    assert.equal(requestUrl.searchParams.has('languages'), false)
+    assert.equal(requestUrl.searchParams.get('per_page'), '50')
+    assert.equal(options.headers['Api-Key'], 'test-api-key')
+    return {
+      ok: true,
+      json: async () => ({
+        data: [{
+          attributes: {
+            release: 'Example release',
+            language: 'fr',
+            download_count: 42,
+            hearing_impaired: true,
+            files: [{ file_id: 321, file_name: 'example.srt' }],
+          },
+        }],
+      }),
+    }
+  }
+
+  try {
+    const subtitles = await searchOpenSubtitles({ kind: 'movie', id: '1084242' })
+    assert.deepEqual(subtitles, [{
+      fileId: '321',
+      fileName: 'example.srt',
+      release: 'Example release',
+      language: 'fr',
+      downloads: 42,
+      hearingImpaired: true,
+    }])
+  } finally {
+    if (previousKey === undefined) delete process.env.OPENSUBTITLES_API_KEY
+    else process.env.OPENSUBTITLES_API_KEY = previousKey
+    globalThis.fetch = previousFetch
+  }
+})
+
+test('parses TMDB Open Graph titles and decodes HTML entities', () => {
+  assert.equal(
+    parseTmdbTitle('<meta content="Lilo &amp; Stitch &#39;26" property="og:title">'),
+    "Lilo & Stitch '26",
+  )
+  assert.equal(parseTmdbTitle('<html><head><title>Not metadata</title></head></html>'), null)
 })
