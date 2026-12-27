@@ -3,7 +3,6 @@ import { themeToCssVariables } from './player/theme.js'
 import { buildCinesrcEmbedUrl, CINESRC_ORIGIN } from './player/adapters/cinesrc.js'
 import { createCinesrcBridge, isCinesrcMessage } from './player/postMessageBridge.js'
 import { CINESRC_EVENTS } from './player/events.js'
-import PlayerControls from './player/PlayerControls.jsx'
 import './App.css'
 
 const Icon = ({ name, size = 20 }) => {
@@ -54,7 +53,6 @@ function buildProviderUrl(kind, id, query = '') {
     providerParams.delete(parameter)
   }
   if (!providerParams.has('quality')) providerParams.set('quality', '1080')
-  providerParams.set('controls', 'false')
   providerParams.set('continueprompt', 'false')
   return buildCinesrcEmbedUrl(kind, id, `?${providerParams}`)
 }
@@ -63,7 +61,6 @@ function EmbedPage({ route }) {
   const [originStatus, setOriginStatus] = useState('Waiting for player')
   const [playbackError, setPlaybackError] = useState('')
   const [hasPlayableMedia, setHasPlayableMedia] = useState(false)
-  const [providerUnavailable, setProviderUnavailable] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const [volume, setVolume] = useState(1)
@@ -72,8 +69,6 @@ function EmbedPage({ route }) {
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [controlsVisible, setControlsVisible] = useState(true)
   const iframeRef = useRef(null)
-  const videoRef = useRef(null)
-  const backgroundVideoRef = useRef(null)
   const layoutRef = useRef(null)
   const controlsHideTimer = useRef(null)
   const playRequested = useRef(false)
@@ -91,37 +86,11 @@ function EmbedPage({ route }) {
     }
     return buildProviderUrl(route.kind, route.id, `?${initialParams}`)
   })
-  const requestedMediaUrl = params.get('media')
-  const nativeMediaUrl = (() => {
-    if (!requestedMediaUrl) return ''
-    try {
-      const parsed = new URL(requestedMediaUrl, window.location.origin)
-      return ['http:', 'https:', 'blob:'].includes(parsed.protocol) ? parsed.href : ''
-    } catch { return '' }
-  })()
-  const upstream = nativeMediaUrl || embedUrl
-  const controlsEnabled = params.get('controls') !== 'false'
-  const metadata = demoMetadata[route.id]
-  const videoTitle = params.get('title') || metadata?.title || (route.kind === 'tv' ? `Series · ${route.id}` : `Movie · ${route.id}`)
+  const upstream = embedUrl
 
   const command = useCallback((name, args = []) => {
-    if (nativeMediaUrl) {
-      const video = videoRef.current
-      if (!video) return
-      if (name === 'play') video.play().catch(() => setPlaybackError('Playback could not start. Check that the media URL is accessible.'))
-      else if (name === 'pause') video.pause()
-      else if (name === 'seek') video.currentTime = Number(args[0]) || 0
-      else if (name === 'setVolume') video.volume = Math.max(0, Math.min(1, Number(args[0]) || 0))
-      else if (name === 'setMuted') video.muted = Boolean(args[0])
-      else if (name === 'getCurrentTime') setCurrentTime(video.currentTime || 0)
-      else if (name === 'getDuration') setDuration(Number.isFinite(video.duration) ? video.duration : 0)
-      else if (name === 'getVolume') setVolume(video.volume)
-      else if (name === 'getMuted') setMuted(video.muted)
-      else if (name === 'getPaused') setPlaying(!video.paused)
-      return
-    }
     createCinesrcBridge(iframeRef.current, CINESRC_ORIGIN).send(name, args)
-  }, [nativeMediaUrl])
+  }, [])
 
   const scheduleControlsHide = useCallback(() => {
     window.clearTimeout(controlsHideTimer.current)
@@ -185,7 +154,6 @@ function EmbedPage({ route }) {
         if (Number.isFinite(event.data.currentTime) && event.data.currentTime > 0) {
           mediaAvailable.current = true
           setHasPlayableMedia(true)
-          setProviderUnavailable(false)
           setPlaybackError('')
         }
         if (Number.isFinite(event.data.duration)) {
@@ -193,8 +161,7 @@ function EmbedPage({ route }) {
           if (event.data.duration > 0) {
             mediaAvailable.current = true
             setHasPlayableMedia(true)
-            setProviderUnavailable(false)
-            setPlaybackError('')
+              setPlaybackError('')
           }
         }
       }
@@ -203,7 +170,6 @@ function EmbedPage({ route }) {
         if (event.data.duration > 0) {
           mediaAvailable.current = true
           setHasPlayableMedia(true)
-          setProviderUnavailable(false)
           setPlaybackError('')
         }
       }
@@ -218,8 +184,7 @@ function EmbedPage({ route }) {
           if (event.data.result > 0) {
             mediaAvailable.current = true
             setHasPlayableMedia(true)
-            setProviderUnavailable(false)
-            setPlaybackError('')
+              setPlaybackError('')
           }
         }
         if (event.data.command === 'getVolume' && Number.isFinite(event.data.result)) setVolume(event.data.result)
@@ -229,7 +194,6 @@ function EmbedPage({ route }) {
       if (event.data.type === 'cinesrc:error') {
         const message = typeof event.data.error === 'string' ? event.data.error : 'The provider could not start this video.'
         setPlaybackError(message)
-        if (!mediaAvailable.current) setProviderUnavailable(true)
       }
       if (event.data.type === 'cinesrc:timeupdate' && Number.isFinite(event.data.currentTime)) {
         const timestamp = event.data.currentTime
@@ -259,26 +223,9 @@ function EmbedPage({ route }) {
   }, [command, episode, params, progressKey, route.id, route.kind, season])
 
   useEffect(() => {
-    if (nativeMediaUrl) return undefined
     mediaAvailable.current = false
-    const timeout = window.setTimeout(() => {
-      if (!mediaAvailable.current) {
-        setPlaybackError('CineSrc has not provided playable media yet. Retry or open the provider directly.')
-        setProviderUnavailable(true)
-        setPlaying(false)
-      }
-    }, 12000)
-    return () => window.clearTimeout(timeout)
-  }, [embedUrl, nativeMediaUrl])
-
-  useEffect(() => {
-    if (!nativeMediaUrl) return
-    const video = videoRef.current
-    if (!video) return
-    const onError = () => setPlaybackError('This authorised media source is unavailable or cannot be played by this browser.')
-    video.addEventListener('error', onError)
-    return () => video.removeEventListener('error', onError)
-  }, [nativeMediaUrl])
+    // Leave provider loading and source errors inside the provider player.
+  }, [embedUrl])
 
   useEffect(() => {
     const color = params.get('color')
@@ -332,7 +279,6 @@ function EmbedPage({ route }) {
     setSeason(nextSeason)
     setEpisode(nextEpisode)
     setPlaybackError('')
-    setProviderUnavailable(false)
     playRequested.current = false
     mediaAvailable.current = false
     setHasPlayableMedia(false)
@@ -358,25 +304,6 @@ function EmbedPage({ route }) {
             if (hasPlayableMedia) command(playing ? 'pause' : 'play')
           }}
         >
-          <div className="video-title-overlay">
-            <strong>{videoTitle}</strong>
-          </div>
-          {providerUnavailable && <div className="provider-unavailable" role="alert">
-            <strong>Video unavailable</strong>
-            <span>{playbackError}</span>
-            <div>
-              <button onClick={() => {
-                mediaAvailable.current = false
-                setHasPlayableMedia(false)
-                setProviderUnavailable(false)
-                setPlaybackError('')
-                setPlaying(false)
-                playRequested.current = false
-                setEmbedUrl((url) => `${url}${url.includes('?') ? '&' : '?'}retry=${Date.now()}`)
-              }}>Retry</button>
-              <a href={upstream} target="_blank" rel="noreferrer">Open provider</a>
-            </div>
-          </div>}
       {route.kind === 'tv' && <div className="episode-nav" aria-label="Episode navigation">
         <label>Season<input type="number" min="1" value={season} onChange={(e) => setSeason(Math.max(1, Number(e.target.value || 1)))} /></label>
         <label>Episode<input type="number" min="1" value={episode} onChange={(e) => setEpisode(Math.max(1, Number(e.target.value || 1)))} /></label>
@@ -384,70 +311,7 @@ function EmbedPage({ route }) {
         <button onClick={() => navigateEpisode(season, episode - 1)} disabled={episode <= 1}>Previous</button>
         <button onClick={() => navigateEpisode(season, episode + 1)}>Next</button>
       </div>}
-      {playbackError && !providerUnavailable && <div className="playback-error" role="status">
-        <span>{playbackError}</span>
-        <button onClick={() => {
-          setPlaybackError('')
-          setProviderUnavailable(false)
-          setHasPlayableMedia(false)
-          setPlaying(false)
-          mediaAvailable.current = false
-          playRequested.current = false
-          setEmbedUrl((url) => `${url}${url.includes('?') ? '&' : '?'}retry=${Date.now()}`)
-        }}>Retry</button>
-        <a href={upstream} target="_blank" rel="noreferrer">Open provider</a>
-      </div>}
-          {nativeMediaUrl ? <>
-            <video
-              ref={backgroundVideoRef}
-              className="native-video-backdrop"
-              src={nativeMediaUrl}
-              muted
-              playsInline
-              autoPlay
-              aria-hidden="true"
-              tabIndex={-1}
-              onTimeUpdate={() => {
-                const foreground = videoRef.current
-                const background = backgroundVideoRef.current
-                if (foreground && background && Math.abs(background.currentTime - foreground.currentTime) > 0.35) {
-                  try { background.currentTime = foreground.currentTime } catch {}
-                }
-              }}
-            />
-            <video
-              ref={videoRef}
-              className="native-video"
-              src={nativeMediaUrl}
-              autoPlay={params.get('autoplay') !== 'false'}
-              muted={params.get('muted') === 'true'}
-              playsInline
-              onLoadedMetadata={(event) => {
-                const video = event.currentTarget
-                setDuration(Number.isFinite(video.duration) ? video.duration : 0)
-                setHasPlayableMedia(true)
-                setProviderUnavailable(false)
-                const start = Number(params.get('t') || localStorage.getItem(progressKey) || 0)
-                if (start > 0 && start < video.duration) video.currentTime = start
-                backgroundVideoRef.current?.play().catch(() => {})
-              }}
-              onTimeUpdate={(event) => {
-                const video = event.currentTarget
-                setCurrentTime(video.currentTime)
-                setDuration(Number.isFinite(video.duration) ? video.duration : 0)
-                setPlaying(!video.paused)
-                localStorage.setItem(progressKey, String(video.currentTime))
-                let saved = []
-                try { saved = JSON.parse(localStorage.getItem('cinesrc:continue:index') || '[]') } catch {}
-                const item = { key: progressKey, kind: route.kind, id: route.id, season: route.kind === 'tv' ? season : undefined, episode: route.kind === 'tv' ? episode : undefined, time: video.currentTime, url: window.location.pathname + window.location.search, updatedAt: Date.now() }
-                localStorage.setItem('cinesrc:continue:index', JSON.stringify([item, ...saved.filter((entry) => entry.key !== progressKey)].slice(0, 12)))
-              }}
-              onPlay={() => { setPlaying(true); backgroundVideoRef.current?.play().catch(() => {}) }}
-              onPause={() => { setPlaying(false); backgroundVideoRef.current?.pause() }}
-              onVolumeChange={(event) => { setVolume(event.currentTarget.volume); setMuted(event.currentTarget.muted) }}
-              onEnded={() => setPlaying(false)}
-            />
-          </> : <iframe
+          <iframe
             ref={iframeRef}
             className="embed-frame"
             src={upstream}
@@ -456,26 +320,8 @@ function EmbedPage({ route }) {
             loading="eager"
             referrerPolicy="strict-origin-when-cross-origin"
             allowFullScreen
-          />}
+          />
         </div>
-        {controlsEnabled && !providerUnavailable && <PlayerControls
-          key={controlsVisible ? 'controls-visible' : 'controls-hidden'}
-          currentTime={currentTime}
-          duration={duration}
-          volume={volume}
-          muted={muted}
-          playing={playing}
-          fullscreen={isFullscreen}
-          onPlayPause={() => command(playing ? 'pause' : 'play')}
-          onSeek={(time) => command('seek', [time])}
-          onVolume={(value) => { setVolume(value); command('setVolume', [value]); command('setMuted', [false]) }}
-          onToggleMute={() => command('setMuted', [!muted])}
-          onFullscreen={toggleFullscreen}
-          onPictureInPicture={() => {}}
-          pipSupported={false}
-          onCast={() => {}}
-          castSupported={false}
-        />}
         <div className="embed-status" data-status={originStatus} aria-live="polite">
           <span className="status-dot" />
           {originStatus}
