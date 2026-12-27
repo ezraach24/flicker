@@ -260,11 +260,12 @@ function EmbedPage({ route }) {
 
   const scheduleControlsHide = useCallback(() => {
     window.clearTimeout(controlsHideTimer.current)
+    if (!playing) return
     controlsHideTimer.current = window.setTimeout(() => {
       setControlsVisible(false)
       controlsHideTimer.current = null
     }, 2000)
-  }, [])
+  }, [playing])
 
   const revealControls = useCallback(() => {
     setControlsVisible(true)
@@ -335,12 +336,14 @@ function EmbedPage({ route }) {
       if (event.data.type === 'cinesrc:pause') {
         providerIsPlaying.current = false
         setPlaying(false)
+        setControlsVisible(true)
       }
       if (event.data.type === 'cinesrc:ended' && route.kind === 'tv') {
         providerIsPlaying.current = false
         mediaAvailable.current = false
         setHasPlayableMedia(false)
         setPlaying(false)
+        setControlsVisible(true)
         setUpNextMaskVisible(false)
       }
       if (event.data.type === 'cinesrc:nextepisode') {
@@ -378,6 +381,7 @@ function EmbedPage({ route }) {
           setProviderUnavailable(false)
           setPlaybackError('')
           setPlaying(false)
+          setControlsVisible(true)
           setCurrentTime(0)
           setDuration(0)
           setSubtitleTime(0)
