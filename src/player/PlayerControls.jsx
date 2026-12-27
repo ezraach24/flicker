@@ -12,7 +12,6 @@ function ControlIcon({ name, size = 32 }) {
     pip: <><rect x="3" y="5" width="18" height="14" rx="2" /><rect x="12" y="11" width="7" height="5" rx="1" /></>,
     cast: <><path d="M3 19h2M3 15a4 4 0 0 1 4 4M3 11a8 8 0 0 1 8 8" /><path d="M13 5h8v14h-6" /></>,
     fullscreen: <><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></>,
-    more: <><circle cx="5" cy="12" r="1.25" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1.25" fill="currentColor" stroke="none" /><circle cx="19" cy="12" r="1.25" fill="currentColor" stroke="none" /></>,
   }
   return <svg width={size} height={size} viewBox="0 0 24 24" fill={name === 'play' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
 }
@@ -36,7 +35,6 @@ export default function PlayerControls({
   fullscreen,
   onPlayPause,
   onSeek,
-  onRestart,
   onVolume,
   onToggleMute,
   onFullscreen,
@@ -44,10 +42,8 @@ export default function PlayerControls({
   pipSupported,
   onCast,
   castSupported,
-  onSubtitles,
 }) {
-  const [notice, setNotice] = useState('')
-  const [moreOpen, setMoreOpen] = useState(false)
+  const [subtitlesOpen, setSubtitlesOpen] = useState(false)
   const progress = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
   const seekBy = (amount) => onSeek(Math.max(0, Math.min(duration || Infinity, currentTime + amount)))
 
@@ -94,19 +90,19 @@ export default function PlayerControls({
           />
         </div>
         <div className="player-actions-right">
-          <button type="button" aria-label="Subtitle options" title="CineSrc does not expose subtitle tracks to this embed" onClick={() => { onSubtitles(); setNotice('Subtitles unavailable: CineSrc does not expose text tracks or track selection in its documented embed API.') }}><ControlIcon name="captions" /></button>
-          <button type="button" aria-label="Picture in picture" title={pipSupported ? 'Picture in Picture' : 'Picture in Picture is unavailable: the provider exposes no video element or PiP command'} disabled={!pipSupported} onClick={onPictureInPicture}><ControlIcon name="pip" /></button>
-          <button type="button" aria-label="Cast" title={castSupported ? 'Cast' : 'Casting is not exposed by the provider'} disabled={!castSupported} onClick={onCast}><ControlIcon name="cast" /></button>
-          <div className="player-more-menu">
-            <button type="button" aria-label="More player actions" title="More player actions" aria-expanded={moreOpen} onClick={() => setMoreOpen((open) => !open)}><ControlIcon name="more" /></button>
-            {moreOpen && <div className="player-more-popover" role="menu">
-              <button type="button" role="menuitem" onClick={() => { onRestart(); setMoreOpen(false) }}>Restart from beginning</button>
+          <div className="player-subtitles-menu">
+            <button type="button" aria-label="Subtitles" title="Subtitles" aria-expanded={subtitlesOpen} aria-controls="player-subtitle-options" onClick={() => setSubtitlesOpen((open) => !open)}><ControlIcon name="captions" /></button>
+            {subtitlesOpen && <div className="player-subtitles-popover" id="player-subtitle-options" role="dialog" aria-label="Subtitle options">
+              <strong>Subtitles</strong>
+              <p>Subtitle tracks aren’t available from this provider.</p>
+              <button type="button" onClick={() => setSubtitlesOpen(false)}>Close</button>
             </div>}
           </div>
+          <button type="button" aria-label="Picture in picture" title={pipSupported ? 'Picture in Picture' : 'Picture in Picture is unavailable: the provider exposes no video element or PiP command'} disabled={!pipSupported} onClick={onPictureInPicture}><ControlIcon name="pip" /></button>
+          <button type="button" aria-label="Cast" title={castSupported ? 'Cast' : 'Casting is not exposed by the provider'} disabled={!castSupported} onClick={onCast}><ControlIcon name="cast" /></button>
           <button type="button" aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} onClick={onFullscreen}><ControlIcon name="fullscreen" /></button>
         </div>
       </div>
-      {notice && <div className="player-notice" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Dismiss">×</button></div>}
     </div>
   )
 }
