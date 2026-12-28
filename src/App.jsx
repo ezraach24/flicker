@@ -142,6 +142,8 @@ function EmbedPage({ route }) {
   const awaitingProviderReload = useRef(false)
   const providerIsPlaying = useRef(false)
   const previousProviderTime = useRef(null)
+  const autoplayAfterEpisode = useRef(false)
+  const episodeAutoplayRetryAvailable = useRef(false)
   const params = useMemo(() => new URLSearchParams(window.location.search), [])
   const autoplayEnabled = useRef(params.get('autoplay') !== 'false')
   const [episode, setEpisode] = useState(Number(params.get('e') || params.get('episode') || 1))
@@ -297,6 +299,13 @@ function EmbedPage({ route }) {
       }
     }
 
+    const retryEpisodeAutoplay = () => {
+      if (!autoplayAfterEpisode.current || !episodeAutoplayRetryAvailable.current) return
+      episodeAutoplayRetryAvailable.current = false
+      playRequested.current = false
+      requestAutoplay()
+    }
+
     const handler = (event) => {
       if (event.source === window.parent && event.origin === parentOrigin) {
         if (event.data?.type !== 'cinesrc:command' || typeof event.data.command !== 'string') return
@@ -322,16 +331,20 @@ function EmbedPage({ route }) {
         command('getVolume')
         command('getMuted')
         command('getPaused')
+        if (autoplayAfterEpisode.current) requestAutoplay()
       }
       if (event.data.type === 'cinesrc:play') {
         providerIsPlaying.current = true
         playRequested.current = true
+        autoplayAfterEpisode.current = false
+        episodeAutoplayRetryAvailable.current = false
         setPlaying(true)
         setHasStartedPlayback(true)
       }
       if (event.data.type === 'cinesrc:pause') {
         providerIsPlaying.current = false
         setPlaying(false)
+        retryEpisodeAutoplay()
       }
       if (event.data.type === 'cinesrc:ended' && route.kind === 'tv') {
         providerIsPlaying.current = false
@@ -369,6 +382,8 @@ function EmbedPage({ route }) {
           setEmbedUrl(nextUrl)
           autoplayEnabled.current = true
           playRequested.current = false
+          autoplayAfterEpisode.current = true
+          episodeAutoplayRetryAvailable.current = true
           mediaAvailable.current = false
           awaitingProviderReload.current = true
           providerIsPlaying.current = false
@@ -448,6 +463,11 @@ function EmbedPage({ route }) {
         if (event.data.command === 'getPaused' && typeof event.data.result === 'boolean') {
           providerIsPlaying.current = !event.data.result
           setPlaying(!event.data.result)
+          if (event.data.result) retryEpisodeAutoplay()
+          else {
+            autoplayAfterEpisode.current = false
+            episodeAutoplayRetryAvailable.current = false
+          }
         }
       }
       if (event.data.type === 'cinesrc:error') {
