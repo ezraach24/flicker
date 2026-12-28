@@ -43,6 +43,22 @@ const formatTime = (seconds) => {
     : `${minutes}:${String(secs).padStart(2, '0')}`
 }
 
+function readStoredValue(key, fallback = '') {
+  try {
+    return localStorage.getItem(key) ?? fallback
+  } catch {
+    return fallback
+  }
+}
+
+function writeStoredValue(key, value) {
+  try {
+    localStorage.setItem(key, String(value))
+  } catch {
+    // Storage can be unavailable in privacy modes or when quota is exceeded.
+  }
+}
+
 function subtitleLanguageLabel(code) {
   const normalized = String(code || '').toLowerCase()
   if (!normalized || normalized === 'unknown') return 'Other'
@@ -113,7 +129,6 @@ function EmbedPage({ route }) {
   const [subtitleOffset, setSubtitleOffset] = useState(0)
   const [subtitleTime, setSubtitleTime] = useState(0)
   const [isFullscreen, setIsFullscreen] = useState(false)
-  const [controlsVisible, setControlsVisible] = useState(true)
   const [episodeSegments, setEpisodeSegments] = useState([])
   const [hasNextEpisode, setHasNextEpisode] = useState(false)
   const [upNextMaskVisible, setUpNextMaskVisible] = useState(false)
@@ -121,7 +136,6 @@ function EmbedPage({ route }) {
   const [titleLookup, setTitleLookup] = useState({ key: '', title: '' })
   const iframeRef = useRef(null)
   const layoutRef = useRef(null)
-  const controlsHideTimer = useRef(null)
   const playbackIndicatorTimer = useRef(null)
   const playRequested = useRef(false)
   const mediaAvailable = useRef(false)
@@ -136,13 +150,13 @@ function EmbedPage({ route }) {
     const initialParams = new URLSearchParams(window.location.search)
     if (!initialParams.has('autoplay')) initialParams.set('autoplay', 'true')
     if (!initialParams.has('t')) {
-      const saved = Number(localStorage.getItem(progressKey) || 0)
+      const saved = Number(readStoredValue(progressKey, '0'))
       if (Number.isFinite(saved) && saved > 0) initialParams.set('t', String(saved))
     }
     return buildProviderUrl(route.kind, route.id, `?${initialParams}`)
   })
   const upstream = embedUrl
-  const controlsEnabled = params.get('controls') !== 'false'
+  const controlsEnabled = params.get('showcontrols') !== 'false'
   const autoNextEnabled = params.get('autonext') !== 'false'
   const metadata = demoMetadata[route.id]
   const explicitTitle = params.get('title')
@@ -258,25 +272,6 @@ function EmbedPage({ route }) {
     command('seek', [targetTime])
   }, [command, duration])
 
-  const scheduleControlsHide = useCallback(() => {
-    window.clearTimeout(controlsHideTimer.current)
-    if (!playing) return
-    controlsHideTimer.current = window.setTimeout(() => {
-      setControlsVisible(false)
-      controlsHideTimer.current = null
-    }, 2000)
-  }, [playing])
-
-  const revealControls = useCallback(() => {
-    setControlsVisible(true)
-    scheduleControlsHide()
-  }, [scheduleControlsHide])
-
-  useEffect(() => {
-    scheduleControlsHide()
-    return () => window.clearTimeout(controlsHideTimer.current)
-  }, [scheduleControlsHide])
-
   useEffect(() => {
     let parentOrigin = null
     try {
@@ -336,14 +331,12 @@ function EmbedPage({ route }) {
       if (event.data.type === 'cinesrc:pause') {
         providerIsPlaying.current = false
         setPlaying(false)
-        setControlsVisible(true)
       }
       if (event.data.type === 'cinesrc:ended' && route.kind === 'tv') {
         providerIsPlaying.current = false
         mediaAvailable.current = false
         setHasPlayableMedia(false)
         setPlaying(false)
-        setControlsVisible(true)
         setUpNextMaskVisible(false)
       }
       if (event.data.type === 'cinesrc:nextepisode') {
@@ -359,7 +352,7 @@ function EmbedPage({ route }) {
           && (nextSeason !== season || nextEpisode !== episode)
         ) {
           const nextProgressKey = `cinesrc:progress:tv:${route.id}:${nextSeason}:${nextEpisode}`
-          const resumeTime = Number(localStorage.getItem(nextProgressKey) || 0)
+          const resumeTime = Number(readStoredValue(nextProgressKey, '0'))
           const nextUrl = buildCinesrcEpisodeUrl(
             route.id,
             window.location.search,
@@ -381,7 +374,6 @@ function EmbedPage({ route }) {
           setProviderUnavailable(false)
           setPlaybackError('')
           setPlaying(false)
-          setControlsVisible(true)
           setCurrentTime(0)
           setDuration(0)
           setSubtitleTime(0)
@@ -454,10 +446,11 @@ function EmbedPage({ route }) {
       }
       if (event.data.type === 'cinesrc:timeupdate' && Number.isFinite(event.data.currentTime)) {
         const timestamp = event.data.currentTime
-        localStorage.setItem(progressKey, String(timestamp))
+        writeStoredValue(progressKey, timestamp)
         const indexKey = 'cinesrc:continue:index'
         let saved = []
-        try { saved = JSON.parse(localStorage.getItem(indexKey) || '[]') } catch { saved = [] }
+        try { saved = JSON.parse(readStoredValue(indexKey, '[]')) } catch { saved = [] }
+        if (!Array.isArray(saved)) saved = []
         const item = {
           key: progressKey,
           kind: route.kind,
@@ -468,8 +461,8 @@ function EmbedPage({ route }) {
           url: window.location.pathname + window.location.search,
           updatedAt: Date.now(),
         }
-        const next = [item, ...saved.filter((entry) => entry.key !== progressKey)].slice(0, 12)
-        localStorage.setItem(indexKey, JSON.stringify(next))
+        const next = [item, ...saved.filter((entry) => entry && entry.key !== progressKey)].slice(0, 12)
+        writeStoredValue(indexKey, JSON.stringify(next))
       }
       if (parentOrigin) {
         window.parent?.postMessage(event.data, parentOrigin)
@@ -509,10 +502,13 @@ function EmbedPage({ route }) {
         setIsFullscreen(false)
       }
       if (event.code !== 'Space' || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return
-      if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return
+      if (event.target?.closest?.('input:not([type="range"]), textarea, select, [contenteditable="true"]')) return
       if (!controlsEnabled || providerUnavailable || !hasPlayableMedia) return
       event.preventDefault()
       command(playing ? 'pause' : 'play')
+      if (event.target?.closest?.('.player-button-row button, .player-timeline, .player-volume')) {
+        document.activeElement?.blur?.()
+      }
     }
     window.addEventListener('keydown', handleEscape)
     return () => window.removeEventListener('keydown', handleEscape)
@@ -540,7 +536,7 @@ function EmbedPage({ route }) {
     try {
       command('seek', [0])
       setCurrentTime(0)
-      localStorage.setItem(progressKey, '0')
+      writeStoredValue(progressKey, '0')
     } catch (error) {
       setPlaybackError(error.message)
     }
@@ -612,19 +608,15 @@ function EmbedPage({ route }) {
   return (
     <main className="embed-page">
       <div
-        className={`player-layout${isFullscreen ? ' is-fullscreen' : ''}${controlsVisible ? '' : ' controls-hidden'}`}
+        className={`player-layout${isFullscreen ? ' is-fullscreen' : ''}`}
         ref={layoutRef}
         tabIndex={-1}
-        onPointerMove={revealControls}
-        onPointerDown={revealControls}
-        onClick={revealControls}
       >
         <div
           className="player-stage"
           data-playable={hasPlayableMedia}
           onPointerDown={() => layoutRef.current?.focus({ preventScroll: true })}
           onClick={(event) => {
-            revealControls()
             if (event.target.closest?.('button, a, input, .up-next-overlay-mask')) return
             if (hasPlayableMedia) command(playing ? 'pause' : 'play')
           }}
@@ -665,8 +657,7 @@ function EmbedPage({ route }) {
             allowFullScreen
           />
         </div>
-        {controlsEnabled && !providerUnavailable && <PlayerControls
-          key={controlsVisible ? 'controls-visible' : 'controls-hidden'}
+        {controlsEnabled && <PlayerControls
           currentTime={currentTime}
           duration={duration}
           volume={volume}
@@ -708,21 +699,50 @@ function Home() {
   const [copied, setCopied] = useState(false)
   const [continueItems] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem('cinesrc:continue:index') || '[]').filter((item) => item.time > 30)
+      const saved = JSON.parse(readStoredValue('cinesrc:continue:index', '[]'))
+      if (!Array.isArray(saved)) return []
+      return saved.filter((item) =>
+        item
+        && typeof item.key === 'string'
+        && typeof item.url === 'string'
+        && Number.isFinite(Number(item.time))
+        && Number(item.time) > 30,
+      )
     } catch {
       return []
     }
   })
 
   const embedUrl = useMemo(() => {
-    const base = `${window.location.origin}/embed/${kind}/${tmdbId.trim()}`
+    const id = tmdbId.trim()
+    const validId = /^\d+$/.test(id) && Number(id) > 0
+    const base = `${window.location.origin}/embed/${kind}/${validId ? id : ''}`
     return kind === 'tv' ? `${base}?s=${season}&e=${episode}` : base
   }, [kind, tmdbId, season, episode])
 
   const copyEmbed = async () => {
-    await navigator.clipboard?.writeText(`<iframe src="${embedUrl}" width="100%" height="100%" frameborder="0" allowfullscreen allow="autoplay; fullscreen; picture-in-picture"></iframe>`)
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1600)
+    const id = tmdbId.trim()
+    if (!/^\d+$/.test(id) || Number(id) < 1) return
+    const embedCode = `<iframe src="${embedUrl}" width="100%" height="100%" frameborder="0" allowfullscreen allow="autoplay; fullscreen; picture-in-picture"></iframe>`
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(embedCode)
+      } else {
+        const textarea = document.createElement('textarea')
+        textarea.value = embedCode
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.appendChild(textarea)
+        textarea.select()
+        const copied = document.execCommand('copy')
+        textarea.remove()
+        if (!copied) return
+      }
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
+    } catch {
+      setCopied(false)
+    }
   }
 
   return (
@@ -802,7 +822,9 @@ function Home() {
             <code>{`<iframe src="${embedUrl}"`}<br />{`  width="100%" height="100%"`}<br />{`  allowfullscreen allow="autoplay; fullscreen; picture-in-picture">`}</code>
             <button onClick={copyEmbed} aria-label="Copy embed code"><Icon name={copied ? 'play' : 'copy'} size={17} />{copied ? 'Copied' : 'Copy'}</button>
           </div>
-          <a className="open-preview" href={embedUrl} target="_blank" rel="noreferrer">Open player <Icon name="external" size={15} /></a>
+          {/^\d+$/.test(tmdbId.trim()) && Number(tmdbId.trim()) > 0
+            ? <a className="open-preview" href={embedUrl} target="_blank" rel="noreferrer">Open player <Icon name="external" size={15} /></a>
+            : <span className="open-preview" aria-disabled="true">Enter a valid TMDB ID</span>}
         </div>
       </section>
     </main>
@@ -826,7 +848,7 @@ function Docs() {
           <h3>TV show</h3><pre>{`<iframe src="https://cinesrc.st/embed/tv/1396?s=1&e=1" width="100%" height="100%" frameborder="0" allowfullscreen allow="autoplay; fullscreen; picture-in-picture"></iframe>`}</pre>
         </section>
         <section id="parameters"><h2>Parameters</h2>
-          <div className="params-table"><div><code>seek</code><span>Seek button duration, 1–99 seconds</span></div><div><code>autoplay</code><span>Auto-start playback</span></div><div><code>muted</code><span>Start muted</span></div><div><code>color</code><span>Accent hex without or with #</span></div><div><code>controls</code><span>Show player controls</span></div><div><code>back</code><span>Redirect URL or close</span></div><div><code>autonext</code><span>Advance to the next episode</span></div><div><code>prioritize</code><span>Prefer the last-used server</span></div><div><code>lastserver</code><span>Preferred server ID</span></div><div><code>quality</code><span>Preferred quality: 1080, 720, 480</span></div><div><code>t</code></div></div>
+          <div className="params-table"><div><code>seek</code><span>Seek button duration, 1–99 seconds</span></div><div><code>autoplay</code><span>Auto-start playback</span></div><div><code>muted</code><span>Start muted</span></div><div><code>color</code><span>Accent hex without or with #</span></div><div><code>showcontrols</code><span>Show Flicker player controls</span></div><div><code>back</code><span>Redirect URL or close</span></div><div><code>autonext</code><span>Advance to the next episode</span></div><div><code>prioritize</code><span>Prefer the last-used server</span></div><div><code>lastserver</code><span>Preferred server ID</span></div><div><code>quality</code><span>Preferred quality: 1080, 720, 480</span></div><div><code>t</code></div></div>
         </section>
         <section id="events"><h2>PostMessage events</h2>
           <pre>{`window.addEventListener('message', (event) => {
@@ -864,7 +886,7 @@ function ConfigPage() {
       seek,
       muted: String(muted),
       autoplay: String(autoplay),
-      controls: String(controls),
+      showcontrols: String(controls),
       color: accent,
       autonext: String(autonext),
       continueprompt: 'false',

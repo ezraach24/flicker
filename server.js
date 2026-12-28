@@ -16,7 +16,11 @@ async function readJsonBody(request) {
     body += chunk
     if (body.length > 4096) throw new Error('Request body is too large.')
   }
-  return JSON.parse(body || '{}')
+  try {
+    return JSON.parse(body || '{}')
+  } catch {
+    throw new SyntaxError('Request body must be valid JSON.')
+  }
 }
 
 function sendJson(response, status, body) {
@@ -39,7 +43,7 @@ const validateEmbed = (kind, id, query) => {
   if (params.has('seek') && (!/^\d+$/.test(params.get('seek')) || Number(params.get('seek')) < 1 || Number(params.get('seek')) > 99)) return { valid: false, error: 'seek must be between 1 and 99 seconds' }
   if (params.has('t') && !/^\d+$/.test(params.get('t'))) return { valid: false, error: 'Start time must be an integer number of seconds' }
   if (params.has('color') && !/^#?[0-9a-f]{6}$/i.test(params.get('color'))) return { valid: false, error: 'color must be a six-digit hex value' }
-  for (const name of ['autoplay', 'muted', 'controls', 'autonext', 'autoskip', 'prioritize', 'continueprompt']) {
+  for (const name of ['autoplay', 'muted', 'controls', 'showcontrols', 'autonext', 'autoskip', 'prioritize', 'continueprompt']) {
     if (params.has(name) && !['true', 'false'].includes(params.get(name).toLowerCase())) return { valid: false, error: `${name} must be true or false` }
   }
   if (params.has('quality') && !['1080', '720', '480'].includes(params.get('quality'))) return { valid: false, error: 'quality must be 1080, 720, or 480' }
@@ -97,17 +101,27 @@ const server = http.createServer(async (req, res) => {
     return
   }
 
-  if (url.pathname === '/api/subtitles/download' && req.method === 'POST') {
+  if (url.pathname === '/api/subtitles/download') {
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST')
+      sendJson(res, 405, { error: 'This endpoint only accepts POST requests.' })
+      return
+    }
     try {
       const body = await readJsonBody(req)
-      if (!/^\d+$/.test(String(body.fileId || ''))) {
+      if (!body || typeof body !== 'object' || !/^\d+$/.test(String(body.fileId || ''))) {
         sendJson(res, 400, { error: 'A valid subtitle file ID is required.' })
         return
       }
       const subtitle = await downloadOpenSubtitle(body.fileId)
       sendJson(res, 200, subtitle)
     } catch (error) {
-      const status = error.message.startsWith('Set OPENSUBTITLES_') ? 503 : 502
+      const status = error instanceof SyntaxError
+        || error.message === 'Request body is too large.'
+        ? 400
+        : error.message.startsWith('Set OPENSUBTITLES_')
+          ? 503
+          : 502
       sendJson(res, status, { error: error.message })
     }
     return
