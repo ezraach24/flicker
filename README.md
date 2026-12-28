@@ -11,6 +11,14 @@ npm run dev
 
 Open `http://localhost:4173`.
 
+## Base44 handoff
+
+Import this repository through [Base44 Base Code](https://docs.base44.com/base-code/getting-started), using its **Paste a link** option and the GitHub repository URL. Connect GitHub with write access if you want Base44 changes reviewed and returned as pull requests to this repository. Base44 works on a separate branch; review and merge its pull request to update the default branch.
+
+The editable player and app source is in `src/`; `dist/` is generated build output. The embed shell lives in `src/App.jsx`, the player controls in `src/player/PlayerControls.jsx`, and shared player helpers in `src/player/`. The Node server and API routes are in `server.js` and `server/`. Keep provider credentials in server-side environment variables; `.env` is ignored by Git and must be configured separately in any hosting environment.
+
+You can make the repository private after connecting it, but keep the Base44 GitHub app authorized for this repository if you want Base44 to continue reading changes and opening pull requests. If you disconnect or revoke access, Base44 will no longer sync with this repository.
+
 ## Routes
 
 - `/` - homepage and embed builder
