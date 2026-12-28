@@ -17,11 +17,13 @@ export const CINESRC_EVENTS = Object.freeze([
   'cinesrc:response',
 ])
 
-export function isPlaybackProgressEvent(event, isPlaying) {
+export function isPlaybackProgressEvent(event, isPlaying, previousTime = null) {
   return Boolean(
     isPlaying
     && event?.type === 'cinesrc:timeupdate'
     && Number.isFinite(event.currentTime)
-    && event.currentTime > 0,
+    && event.currentTime > 0
+    && Number.isFinite(previousTime)
+    && event.currentTime > previousTime,
   )
 }

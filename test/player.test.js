@@ -97,9 +97,11 @@ test('exports the complete documented CineSrc event names', () => {
 
 test('only reveals the provider after playback advances', () => {
   assert.equal(isPlaybackProgressEvent({ type: 'cinesrc:loadedmetadata', currentTime: 1 }, true), false)
-  assert.equal(isPlaybackProgressEvent({ type: 'cinesrc:timeupdate', currentTime: 0 }, true), false)
-  assert.equal(isPlaybackProgressEvent({ type: 'cinesrc:timeupdate', currentTime: 1 }, false), false)
-  assert.equal(isPlaybackProgressEvent({ type: 'cinesrc:timeupdate', currentTime: 1 }, true), true)
+  assert.equal(isPlaybackProgressEvent({ type: 'cinesrc:timeupdate', currentTime: 0 }, true, 0), false)
+  assert.equal(isPlaybackProgressEvent({ type: 'cinesrc:timeupdate', currentTime: 1 }, false, 0), false)
+  assert.equal(isPlaybackProgressEvent({ type: 'cinesrc:timeupdate', currentTime: 1 }, true), false)
+  assert.equal(isPlaybackProgressEvent({ type: 'cinesrc:timeupdate', currentTime: 1 }, true, 1), false)
+  assert.equal(isPlaybackProgressEvent({ type: 'cinesrc:timeupdate', currentTime: 1 }, true, 0), true)
 })
 
 test('parses SRT and WebVTT cues and applies subtitle timing offset', () => {

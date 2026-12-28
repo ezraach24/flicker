@@ -141,6 +141,7 @@ function EmbedPage({ route }) {
   const mediaAvailable = useRef(false)
   const awaitingProviderReload = useRef(false)
   const providerIsPlaying = useRef(false)
+  const previousProviderTime = useRef(null)
   const params = useMemo(() => new URLSearchParams(window.location.search), [])
   const autoplayEnabled = useRef(params.get('autoplay') !== 'false')
   const [episode, setEpisode] = useState(Number(params.get('e') || params.get('episode') || 1))
@@ -335,6 +336,7 @@ function EmbedPage({ route }) {
       if (event.data.type === 'cinesrc:ended' && route.kind === 'tv') {
         providerIsPlaying.current = false
         mediaAvailable.current = false
+        previousProviderTime.current = null
         setHasPlayableMedia(false)
         setPlaying(false)
         setUpNextMaskVisible(false)
@@ -370,6 +372,7 @@ function EmbedPage({ route }) {
           mediaAvailable.current = false
           awaitingProviderReload.current = true
           providerIsPlaying.current = false
+          previousProviderTime.current = null
           setHasPlayableMedia(false)
           setProviderUnavailable(false)
           setPlaybackError('')
@@ -391,8 +394,16 @@ function EmbedPage({ route }) {
         }
       }
       if (event.data.type === 'cinesrc:timeupdate') {
-        if (Number.isFinite(event.data.currentTime)) setCurrentTime(event.data.currentTime)
-        if (isPlaybackProgressEvent(event.data, providerIsPlaying.current)) {
+        const playbackAdvanced = isPlaybackProgressEvent(
+          event.data,
+          providerIsPlaying.current,
+          previousProviderTime.current,
+        )
+        if (Number.isFinite(event.data.currentTime)) {
+          previousProviderTime.current = event.data.currentTime
+          setCurrentTime(event.data.currentTime)
+        }
+        if (playbackAdvanced) {
           mediaAvailable.current = true
           setHasPlayableMedia(true)
           setProviderUnavailable(false)
@@ -640,6 +651,7 @@ function EmbedPage({ route }) {
           setPlaying(false)
           mediaAvailable.current = false
           providerIsPlaying.current = false
+          previousProviderTime.current = null
           awaitingProviderReload.current = true
           playRequested.current = false
           setEmbedUrl((url) => `${url}${url.includes('?') ? '&' : '?'}retry=${Date.now()}`)
